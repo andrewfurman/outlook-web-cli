@@ -9,6 +9,7 @@ pub mod drafts;
 pub mod freebusy;
 pub mod html;
 pub mod js;
+pub mod meetings;
 pub mod outlook;
 pub mod session;
 pub mod vision;

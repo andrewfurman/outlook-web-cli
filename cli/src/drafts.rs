@@ -135,7 +135,7 @@ fn draft_content(body: Option<&Value>, body_html: Option<&Value>) -> Option<Valu
     Some(json!({ "ContentType": "HTML", "Content": text_to_html(&text) }))
 }
 
-fn text_to_html(text: &str) -> String {
+pub(crate) fn text_to_html(text: &str) -> String {
     let esc = text
         .replace('&', "&amp;")
         .replace('<', "&lt;")

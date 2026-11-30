@@ -5,6 +5,7 @@ use crate::ctx::Ctx;
 use crate::drafts::{self, NewArgs, ReplyArgs};
 use crate::freebusy::{self, FreeBusyArgs};
 use crate::js::{nn, or, Body};
+use crate::meetings::{self, MeetingArgs};
 use crate::outlook::{self, AttachmentArgs, MessagesArgs, RangeArgs};
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -21,6 +22,7 @@ pub const COMMANDS: &[&str] = &[
     "draft-reply",
     "draft-new",
     "draft-delete",
+    "meeting-new",
 ];
 
 pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value> {
@@ -181,6 +183,45 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
         }
         "draft-delete" => {
             drafts::outlook_delete_draft(ctx, account.as_ref(), id.as_ref(), confirmed)
+        }
+        "meeting-new" | "book" => {
+            let subject = o(&["subject", "title"]);
+            let start = o(&["start", "when", "start_time", "startTime", "date"]);
+            let duration = o(&["duration", "duration_minutes", "durationMinutes", "minutes"]);
+            let required = o(&[
+                "required",
+                "required_attendees",
+                "requiredAttendees",
+                "attendees",
+                "to",
+            ]);
+            let optional = o(&["optional", "optional_attendees", "optionalAttendees", "cc"]);
+            let description = o(&["description", "body", "notes", "message", "text"]);
+            let description_html = o(&[
+                "description_html",
+                "descriptionHtml",
+                "body_html",
+                "bodyHtml",
+                "html",
+            ]);
+            let location = g("location");
+            let teams = n(&["teams", "online_meeting", "onlineMeeting"]);
+            meetings::outlook_meeting_new(
+                ctx,
+                MeetingArgs {
+                    account: account.as_ref(),
+                    subject: subject.as_ref(),
+                    start: start.as_ref(),
+                    duration: duration.as_ref(),
+                    required: required.as_ref(),
+                    optional: optional.as_ref(),
+                    description: description.as_ref(),
+                    description_html: description_html.as_ref(),
+                    location: location.as_ref(),
+                    teams: teams.as_ref(),
+                    confirmed,
+                },
+            )
         }
         other => bail!("Unknown command '{other}'. Run outlook-web-cli help."),
     }

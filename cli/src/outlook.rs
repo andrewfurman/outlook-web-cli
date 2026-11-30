@@ -355,6 +355,7 @@ pub fn pick_best_token(tokens: &[Value], purpose: &str) -> Option<BestToken> {
     let margin = 60.0;
     let need = match purpose {
         "calendar" => "Calendars.Read",
+        "calendar_write" => "Calendars.ReadWrite",
         "mail_write" => "Mail.ReadWrite",
         _ => "Mail.Read",
     };
@@ -390,8 +391,8 @@ pub fn pick_best_token(tokens: &[Value], purpose: &str) -> Option<BestToken> {
     if let Some(o) = by_pref("outlook.office.com") {
         return Some(make(o, "outlook_rest"));
     }
-    // Drafts are written through the Outlook REST API only.
-    if purpose == "mail_write" {
+    // Drafts and meetings are written through the Outlook REST API only.
+    if purpose == "mail_write" || purpose == "calendar_write" {
         return None;
     }
     by_pref("graph.microsoft.com").map(|g| make(g, "graph"))
