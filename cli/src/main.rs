@@ -42,6 +42,7 @@ COMMANDS
   draft-new           Save a new draft
   draft-reply         Save a reply or reply-all draft
   draft-delete        Move a draft to Deleted Items
+  meeting-new         Book a calendar meeting (Teams link on by default)
 
 EXAMPLES
   {name} accounts
@@ -50,12 +51,13 @@ EXAMPLES
   {name} read --account work --id AAMkAGExample
   {name} agenda --tomorrow
   {name} freebusy --emails jane@contoso.com,sam@fabrikam.com --tomorrow
+  {name} meeting-new --subject \"Project Sync\" --start 2026-12-01T12:00 --required jane@contoso.com --yes
   {name} draft-reply --account work --id AAMkAGExample --body \"Thanks!\" --yes
   {name} auth refresh --all --rotate
 
 More: `{name} <COMMAND> --help` (or `{name} help <COMMAND>`) shows every flag with examples.
 Output: JSON on stdout; exit code 1 when \"ok\" is false. Any command also takes --json '{...}'.
-Safety: drafts only, nothing is ever sent; draft commands do nothing without --yes.";
+Safety: mail is never sent (drafts only); draft and meeting commands do nothing without --yes.";
 
 #[derive(Parser)]
 #[command(
@@ -429,6 +431,91 @@ or sent messages are refused. Without --yes nothing is deleted."
         #[command(flatten)]
         common: Common,
     },
+    /// Book a calendar meeting, with a Microsoft Teams link on by default (requires --yes)
+    #[command(
+        name = "meeting-new",
+        alias = "book",
+        after_help = "Examples:
+  outlook-web-cli meeting-new --subject \"Project Sync\" --start 2026-12-01T12:00 --required jane@contoso.com --yes
+  outlook-web-cli meeting-new --account work --subject \"Design Review\" --start 2026-12-01T14:00 --duration 45 --required jane@contoso.com --optional sam@contoso.com --description \"Walking through the mockups.\" --yes
+  outlook-web-cli meeting-new --subject \"Coffee Chat\" --start 2026-12-02T10:30 --duration 30 --required jane@contoso.com --location \"Main Lobby\" --teams no --yes
+
+--subject and --start are required (times are America/New_York). Microsoft Teams meeting is
+included by default; pass --teams no (or --teams false) to omit it. Without --yes nothing
+is booked (the command only previews what it would create). Without --account, the account
+matching the attendees' email domain is used."
+    )]
+    MeetingNew {
+        /// Account to book from (default: the one matching the attendees' domain, else the only account)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Meeting subject / title (required)
+        #[arg(long, alias = "title", value_name = "TEXT")]
+        subject: Option<String>,
+        /// Start date and time in Eastern Time, e.g. 2026-12-01T12:00 (required)
+        #[arg(
+            long,
+            alias = "when",
+            alias = "start-time",
+            alias = "date",
+            value_name = "DATETIME"
+        )]
+        start: Option<String>,
+        /// Meeting duration in minutes, 5-480 (default 30)
+        #[arg(
+            long,
+            alias = "duration-minutes",
+            alias = "minutes",
+            value_name = "MINUTES"
+        )]
+        duration: Option<String>,
+        /// Required attendee address(es), comma-separated
+        #[arg(
+            long,
+            alias = "required-attendees",
+            alias = "attendees",
+            alias = "to",
+            value_name = "ADDRESSES"
+        )]
+        required: Option<String>,
+        /// Optional attendee address(es), comma-separated
+        #[arg(
+            long,
+            alias = "optional-attendees",
+            alias = "cc",
+            value_name = "ADDRESSES"
+        )]
+        optional: Option<String>,
+        /// Plain-text meeting description
+        #[arg(
+            long,
+            alias = "body",
+            alias = "notes",
+            alias = "message",
+            value_name = "TEXT"
+        )]
+        description: Option<String>,
+        /// HTML meeting description (used instead of --description)
+        #[arg(long, alias = "body-html", alias = "html", value_name = "HTML")]
+        description_html: Option<String>,
+        /// Optional physical room or location
+        #[arg(long, value_name = "TEXT")]
+        location: Option<String>,
+        /// Include a Microsoft Teams meeting link: yes/no or true/false (default: yes)
+        #[arg(
+            long,
+            alias = "online-meeting",
+            num_args = 0..=1,
+            default_missing_value = "true",
+            value_name = "BOOL"
+        )]
+        teams: Option<String>,
+        /// Confirm: actually book the meeting and send invites (without it nothing is booked)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+        yes: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Subcommand)]
@@ -777,7 +864,7 @@ fn with_hint(mut result: Value, path: &str) -> Value {
     let status = result["status"].as_str().unwrap_or("");
     let message = result["message"].as_str().unwrap_or("");
     let usage_problem = status.starts_with("missing_")
-        || status == "invalid_folder"
+        || status.starts_with("invalid_")
         || message.contains("is required");
     if result.get("ok") == Some(&json!(false)) && usage_problem && !path.is_empty() {
         if let Some(o) = result.as_object_mut() {
@@ -850,7 +937,7 @@ mod tests {
         }
         let mut count = 0;
         walk(&Cli::command(), "outlook-web-cli", &mut count);
-        assert_eq!(count, 18, "command count changed: update the help too");
+        assert_eq!(count, 19, "command count changed: update the help too");
     }
 
     #[test]

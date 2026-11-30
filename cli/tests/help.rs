@@ -37,6 +37,7 @@ const TOP: &[&str] = &[
     "draft-new",
     "draft-reply",
     "draft-delete",
+    "meeting-new",
 ];
 
 fn auth_subs() -> Vec<String> {
@@ -90,7 +91,7 @@ fn top_level_help_has_examples_and_is_the_same_everywhere() {
         "--yes",
         "--help",
         "JSON",
-        "nothing is ever sent",
+        "mail is never sent",
     ] {
         assert!(long.contains(needle), "top-level help lacks {needle}");
     }

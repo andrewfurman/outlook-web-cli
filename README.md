@@ -2,7 +2,7 @@
 
 An unofficial **Rust CLI** for Outlook (Microsoft 365) mail and calendar, using your **Outlook web session** instead of an Azure app registration. If you can open Outlook in a browser, you can use it from the terminal, from scripts, and from AI agents. No admin consent and no client secret.
 
-It reads mail, searches, reads the calendar and attachments, checks when coworkers are free or busy, and saves drafts. **It never sends mail**: there is no send code path, and draft commands do nothing without `--yes`.
+It reads mail, searches, reads the calendar and attachments, checks when coworkers are free or busy, books calendar meetings (with Microsoft Teams links on by default), and saves mail drafts. **It never sends mail**: there is no mail-send code path, and write commands (`draft-*` and `meeting-new`) do nothing without `--yes`.
 
 ```bash
 outlook-web-cli auth chrome --account work --cdp-port 9230
@@ -10,6 +10,7 @@ outlook-web-cli messages --account work --unread --limit 10
 outlook-web-cli read --account work --id AAMkAG...
 outlook-web-cli agenda --today
 outlook-web-cli freebusy --emails alice@contoso.com,bob@contoso.com --tomorrow
+outlook-web-cli meeting-new --subject "Project Sync" --start 2026-12-01T12:00 --duration 30 --required alice@contoso.com --yes
 outlook-web-cli draft-reply --account work --id AAMkAG... --reply-all --body "Thanks, done." --yes
 ```
 
@@ -130,6 +131,7 @@ They are credentials: anyone with the file can read that mailbox until the sessi
 | `attachments --id ID` | List attachments, including inline screenshots; `--include-data` returns base64 (`--offset`/`--length` for big files) |
 | `attachment-inspect --id ID` | Describe and transcribe an image attachment with a vision model (`OPENROUTER_API_KEY`) |
 | `draft-new`, `draft-reply`, `draft-delete` | Save, reply to (`--reply-all`, `--add-to`, `--add-cc`) or discard drafts. Requires `--yes`. Formatted HTML emails: see [Writing an HTML email](#writing-an-html-email) |
+| `meeting-new` (alias `book`) | Book a calendar meeting via `POST /api/v2.0/me/events` (`--subject`, `--start`, `--duration`, `--required`, `--optional`, `--description`, `--location`, `--teams yes\|no` — **Microsoft Teams link is on by default**). Requires `--yes`. See [Booking meetings](#booking-meetings) |
 
 ### Getting help
 
@@ -239,6 +241,70 @@ OUTLOOK_INLINE_IMAGE_HOSTS=cdn.example.com outlook-web-cli draft-new --json "$(c
 - `outlook-web-cli attachments --account work --id DRAFT_ID` lists what's attached: 0 for a hosted-image email, one per `inline_images` entry otherwise.
 - Open `web_link` from the result and read it in Outlook web before sending.
 - A saved draft can't be edited from the CLI. To change one, `draft-delete` it (it goes to Deleted Items) and save a new draft. If someone opened the draft in another mail app, look it up again first (`messages --folder drafts`), because the app may have re-saved it under a new id.
+
+## Booking meetings
+
+`meeting-new` (alias `book`) creates a calendar event on the Outlook REST API (`POST /api/v2.0/me/events`) and sends invites to the attendees. Times are US Eastern (`America/New_York`). A **Microsoft Teams meeting link is included by default** (`IsOnlineMeeting: true`, `OnlineMeetingProvider: "TeamsForBusiness"`).
+
+| Flag | Required | Default | Description |
+| --- | --- | --- | --- |
+| `--subject` | Yes | — | Meeting title (`--title` alias) |
+| `--start` | Yes | — | Start date and time in Eastern Time, e.g. `2026-12-01T12:00` or `"2026-12-01 12:00"` |
+| `--duration` | No | `30` | Duration in minutes (`5`–`480`) |
+| `--required` | No | — | Comma-separated required attendee emails (supports `"Name <a@contoso.com>"`) |
+| `--optional` | No | — | Comma-separated optional attendee emails |
+| `--description` | No | — | Plain-text meeting description (or `--description-html` for raw HTML) |
+| `--location` | No | — | Optional physical room or location |
+| `--teams` | No | `yes` | Include a Microsoft Teams meeting link (`yes`/`no` or `true`/`false`) |
+| `--account` | No | auto | Account to book from (defaults to the account matching the attendees' domain, else the only account) |
+| `--yes` | Yes (to book) | `false` | Without `--yes`, nothing is booked — the CLI returns a preview with `"status": "confirmation_required"` |
+
+```bash
+# Preview first (no --yes: nothing is created)
+outlook-web-cli meeting-new \
+  --subject "Project Sync" \
+  --start 2026-12-01T12:00 \
+  --duration 30 \
+  --required jane@contoso.com \
+  --optional sam@contoso.com \
+  --description "Review launch checklist and open questions."
+
+# Book with Microsoft Teams link (on by default)
+outlook-web-cli meeting-new \
+  --subject "Project Sync" \
+  --start 2026-12-01T12:00 \
+  --duration 30 \
+  --required jane@contoso.com \
+  --optional sam@contoso.com \
+  --description "Review launch checklist and open questions." \
+  --yes
+
+# Book without a Teams link (in-person)
+outlook-web-cli meeting-new \
+  --subject "Coffee Chat" \
+  --start 2026-12-02T10:30 \
+  --duration 30 \
+  --required jane@contoso.com \
+  --location "Main Lobby" \
+  --teams no \
+  --yes
+```
+
+On success, the JSON output includes `"status": "meeting_created"`, `"id"`, `"join_url"` (the Microsoft Teams link when enabled), and `"web_link"`.
+
+## Maintaining the CLI with Browser DevTools (Network Tab)
+
+This CLI talks to the same Outlook REST / web endpoints that Outlook Web itself uses — with no Azure app registration and no separate SDK. **The standard workflow for adding commands or fixing breakage when Microsoft changes an endpoint is to inspect the real browser traffic in DevTools:**
+
+1. Open Outlook Web (`https://outlook.cloud.microsoft/`) in Chrome (or launch Chrome with `--remote-debugging-port=9230` to inspect over CDP).
+2. Open **DevTools → Network** tab (`F12` or right-click → **Inspect** → **Network**), filter by **Fetch/XHR**, and enable **Preserve log**.
+3. Perform the action in the Outlook Web UI — for example:
+   - Click **New event**, add required/optional attendees, toggle **Microsoft Teams meeting**, set the date/time and description, and click **Send**.
+   - Or open Scheduling Assistant (for `freebusy`), reply to an email (for `draft-reply`), or open an attachment.
+4. Inspect the captured requests to `https://outlook.office.com/api/v2.0/...` or `https://outlook.cloud.microsoft/api/v2.0/...` (and `owa/service.svc`):
+   - Check the **Request URL**, **Method**, required **Headers** (such as `Prefer: outlook.timezone=...`), **Request Payload** JSON, and **Response** JSON (for example, `IsOnlineMeeting: true`, `OnlineMeetingProvider: "TeamsForBusiness"`, and `OnlineMeeting.JoinUrl` on `POST /api/v2.0/me/events`).
+   - Verify what scopes the web session access token already carries (e.g., `Mail.ReadWrite`, `Calendars.ReadWrite`, `OnlineMeetings.ReadWrite`).
+5. Never commit captured `Authorization` headers, cookies, tokens, or real mailbox data. Translate the observed request/response shapes into Rust code and mocked HTTP tests using placeholder domains (`contoso.com`, `fabrikam.com`).
 
 ## Tests
 

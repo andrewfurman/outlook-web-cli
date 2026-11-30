@@ -33,15 +33,16 @@ fn help_lists_every_command() {
             "auth chrome",
             "auth cookies",
             "freebusy",
+            "meeting-new",
             "draft-reply",
             "attachment-inspect",
             "--json",
-            "nothing is ever sent",
+            "mail is never sent",
         ] {
             assert!(text.contains(phrase), "{phrase} missing from {args:?}");
         }
     }
-    for sub in ["messages", "freebusy", "draft-new", "auth"] {
+    for sub in ["messages", "freebusy", "meeting-new", "draft-new", "auth"] {
         cli(&dir).args([sub, "--help"]).assert().success();
     }
     let v = cli(&dir).arg("--version").output().unwrap();
