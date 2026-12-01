@@ -25,6 +25,20 @@ static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap(
 static PARAS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{2,}").unwrap());
 static NAMED_ADDR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?)<\s*([^>]+)\s*>$").unwrap());
+static IMG_TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<img\b[^>]*>").unwrap());
+static WIDTH_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\s+width\s*=\s*["']?(\d+)(?:px)?["']?"#).unwrap());
+static HEIGHT_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\s+height\s*=\s*["']?\d+(?:px)?["']?"#).unwrap());
+static STYLE_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\bstyle\s*=\s*"([^"]*)""#).unwrap());
+static WIDE_IN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bwidth\s*:\s*(\d+(?:\.\d+)?)in\b").unwrap());
+static DIM_CSS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b(?:width|height)\s*:[^;"]+;?"#).unwrap());
+
+const REPLY_WRAPPER_STYLE: &str =
+    "font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45;";
 
 /// The only way this program writes to a mailbox. Refuses anything that would send.
 pub fn rest_write(
@@ -146,6 +160,48 @@ pub(crate) fn text_to_html(text: &str) -> String {
         .collect()
 }
 
+/// Shrinks oversized Word/Outlook desktop image widths (e.g. `width="2880"`, `width:30.0in`)
+/// in quoted HTML so replies do not force horizontal scrolling in Apple Mail on iPhone.
+fn normalize_oversized_quoted_images(html: &str) -> String {
+    IMG_TAG_RE
+        .replace_all(html, |caps: &regex::Captures| {
+            let tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+            let wide_px = WIDTH_ATTR_RE
+                .captures(tag)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<u32>().ok())
+                .is_some_and(|w| w > 680);
+            let wide_in = WIDE_IN_RE
+                .captures(tag)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<f64>().ok())
+                .is_some_and(|w| w > 7.0);
+            if !wide_px && !wide_in {
+                return tag.to_string();
+            }
+            let stripped = WIDTH_ATTR_RE.replace_all(tag, "");
+            let stripped = HEIGHT_ATTR_RE.replace_all(&stripped, "");
+            if STYLE_ATTR_RE.is_match(&stripped) {
+                STYLE_ATTR_RE
+                    .replace(&stripped, |sc: &regex::Captures| {
+                        let cleaned = DIM_CSS_RE.replace_all(&sc[1], "");
+                        let cleaned = cleaned.trim().trim_end_matches(';');
+                        if cleaned.is_empty() {
+                            "style=\"max-width:100%; height:auto;\"".to_string()
+                        } else {
+                            format!("style=\"{cleaned}; max-width:100%; height:auto;\"")
+                        }
+                    })
+                    .into_owned()
+            } else if let Some(prefix) = stripped.strip_suffix('>') {
+                format!("{prefix} style=\"max-width:100%; height:auto;\">")
+            } else {
+                stripped.into_owned()
+            }
+        })
+        .into_owned()
+}
+
 /// Puts the new text above the quoted original, where Outlook web's cursor starts.
 fn prepend_to_body(existing: &Value, content: &Value) -> Value {
     let current = js::get_str(existing, &["Content"]);
@@ -159,7 +215,10 @@ fn prepend_to_body(existing: &Value, content: &Value) -> Value {
             .replace("&amp;", "&");
         return json!({ "ContentType": "Text", "Content": format!("{plain}\n\n{current}") });
     }
-    let block = format!("<div>{new}</div><br>");
+    let current = normalize_oversized_quoted_images(&current);
+    let block = format!(
+        "<div class=\"elementToProof\" style=\"{REPLY_WRAPPER_STYLE}\">{new}</div><div id=\"appendonsend\"></div><br>"
+    );
     match BODY_TAG_RE.find(&current) {
         None => json!({ "ContentType": "HTML", "Content": format!("{block}{current}") }),
         Some(m) => json!({
@@ -640,5 +699,25 @@ mod tests {
                 json!({"EmailAddress": {"Address": "dia@contoso.com"}}),
             ]
         );
+    }
+
+    #[test]
+    fn prepend_wraps_reply_without_hardcoded_color_and_shrinks_word_images() {
+        let existing = json!({
+            "ContentType": "HTML",
+            "Content": "<html><body><img width=\"133\" height=\"113\" src=\"cid:logo\"><img border=\"0\" width=\"2880\" height=\"1801\" src=\"cid:shot\" style=\"width:30.0in; height:18.7583in\"></body></html>"
+        });
+        let content = json!({ "ContentType": "HTML", "Content": "<p>Hi Dia,</p>" });
+        let merged = prepend_to_body(&existing, &content);
+        let html = merged["Content"].as_str().unwrap();
+        assert!(html.contains("font-family:Aptos"));
+        assert!(!html.contains("color:rgb(0,0,0)"));
+        assert!(html.contains(r#"<div id="appendonsend"></div>"#));
+        // Small signature logo stays untouched
+        assert!(html.contains(r#"width="133""#));
+        // Oversized Word screenshot is normalized to fluid max-width:100%
+        assert!(!html.contains("2880"));
+        assert!(!html.contains("30.0in"));
+        assert!(html.contains("max-width:100%; height:auto;"));
     }
 }

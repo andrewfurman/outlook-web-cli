@@ -137,7 +137,7 @@ fn drafts() {
         .unwrap()
         .to_string();
     assert!(
-        patched.starts_with("<html><head></head><body><div><p>Thanks, Halie.</p><p>All 79 are linked &lt;now&gt;.</p></div><br><hr>"),
+        patched.starts_with("<html><head></head><body><div class=\"elementToProof\" style=\"font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45;\"><p>Thanks, Halie.</p><p>All 79 are linked &lt;now&gt;.</p></div><div id=\"appendonsend\"></div><br><hr>"),
         "{patched}"
     );
     assert!(
@@ -158,7 +158,7 @@ fn drafts() {
     assert!(reqs[1].json()["Body"]["Content"]
         .as_str()
         .unwrap()
-        .contains("<div><p><b>Done.</b></p></div><br>"));
+        .contains("<div class=\"elementToProof\" style=\"font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45;\"><p><b>Done.</b></p></div><div id=\"appendonsend\"></div><br>"));
 
     // 6. New message: saved to Drafts with parsed recipients.
     server.clear();
