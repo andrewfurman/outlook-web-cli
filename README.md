@@ -131,7 +131,8 @@ They are credentials: anyone with the file can read that mailbox until the sessi
 | `attachments --id ID` | List attachments, including inline screenshots; `--include-data` returns base64 (`--offset`/`--length` for big files) |
 | `attachment-inspect --id ID` | Describe and transcribe an image attachment with a vision model (`OPENROUTER_API_KEY`) |
 | `draft-new`, `draft-reply`, `draft-delete` | Save, reply to (`--reply-all`, `--add-to`, `--add-cc`) or discard drafts. Requires `--yes`. Formatted HTML emails: see [Writing an HTML email](#writing-an-html-email) |
-| `meeting-new` (alias `book`) | Book a calendar meeting via `POST /api/v2.0/me/events` (`--subject`, `--start`, `--duration`, `--required`, `--optional`, `--description`, `--location`, `--teams yes\|no` — **Microsoft Teams link is on by default**). Requires `--yes`. See [Booking meetings](#booking-meetings) |
+| `meeting-new` (alias `book`) | Book a single or recurring calendar meeting via `POST /api/v2.0/me/events` (`--subject`, `--start`, `--duration`, `--required`, `--optional`, `--description`, `--location`, `--teams yes\|no`, `--repeat daily\|weekly\|monthly`, `--interval`, `--days`, `--until` or `--count` — **Microsoft Teams link is on by default**). Requires `--yes`. See [Booking meetings](#booking-meetings) |
+| `meeting-cancel` | Cancel a meeting or a single occurrence of a recurring series via `POST /api/v2.0/me/events/{id}/cancel` (`--id`, optional `--comment`). Requires `--yes` |
 
 ### Getting help
 
@@ -305,6 +306,35 @@ This CLI talks to the same Outlook REST / web endpoints that Outlook Web itself 
    - Check the **Request URL**, **Method**, required **Headers** (such as `Prefer: outlook.timezone=...`), **Request Payload** JSON, and **Response** JSON (for example, `IsOnlineMeeting: true`, `OnlineMeetingProvider: "TeamsForBusiness"`, and `OnlineMeeting.JoinUrl` on `POST /api/v2.0/me/events`).
    - Verify what scopes the web session access token already carries (e.g., `Mail.ReadWrite`, `Calendars.ReadWrite`, `OnlineMeetings.ReadWrite`).
 5. Never commit captured `Authorization` headers, cookies, tokens, or real mailbox data. Translate the observed request/response shapes into Rust code and mocked HTTP tests using placeholder domains (`contoso.com`, `fabrikam.com`).
+
+
+### Recurring meetings
+
+Pass `--repeat daily|weekly|monthly` to `meeting-new` to create a recurring series:
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--repeat` | _(single meeting)_ | `daily`, `weekly`, or `monthly` |
+| `--interval` | `1` | Repeat every N days/weeks/months (`1–99`) |
+| `--days` | `--start` weekday | Comma-separated weekdays for `--repeat weekly` (e.g. `tue` or `mon,wed,fri`) |
+| `--until` | _(no end date)_ | Inclusive end date `YYYY-MM-DD` (mutually exclusive with `--count`) |
+| `--count` | _(no end date)_ | Number of occurrences `1–999` (mutually exclusive with `--until`) |
+
+```bash
+# Weekly on Tuesdays through Dec 22 (Teams link included by default)
+outlook-web-cli meeting-new --account work --subject "Underwriting Sync" --start 2026-12-08T11:00 --required dia@contoso.com --repeat weekly --until 2026-12-22 --yes
+
+# Weekly on Thursdays going forward (no end date)
+outlook-web-cli meeting-new --account work --subject "Claims Priorities" --start 2026-12-03T11:00 --duration 45 --required oscar@contoso.com --repeat weekly --days thu --yes
+```
+
+### Canceling a meeting or single occurrence
+
+`meeting-cancel` cancels an event via `POST /api/v2.0/me/events/{id}/cancel` and notifies attendees (organizer only; requires `--yes`). Pass an occurrence `--id` from `outlook-web-cli agenda` to cancel just that one occurrence while leaving the rest of the series intact, or pass a series master id to cancel the whole series:
+
+```bash
+outlook-web-cli meeting-cancel --account work --id AAMkAGExample --comment "Canceling for Christmas Eve." --yes
+```
 
 ## Tests
 

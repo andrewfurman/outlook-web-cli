@@ -42,7 +42,8 @@ COMMANDS
   draft-new           Save a new draft
   draft-reply         Save a reply or reply-all draft
   draft-delete        Move a draft to Deleted Items
-  meeting-new         Book a calendar meeting (Teams link on by default)
+  meeting-new         Book a single or recurring meeting (Teams link on by default)
+  meeting-cancel      Cancel a meeting or single occurrence with an optional note
 
 EXAMPLES
   {name} accounts
@@ -443,7 +444,10 @@ or sent messages are refused. Without --yes nothing is deleted."
 --subject and --start are required (times are America/New_York). Microsoft Teams meeting is
 included by default; pass --teams no (or --teams false) to omit it. Without --yes nothing
 is booked (the command only previews what it would create). Without --account, the account
-matching the attendees' email domain is used."
+Pass --repeat daily|weekly|monthly (with optional --interval, --days, and --until or --count)
+to create a recurring series. Example:
+  outlook-web-cli meeting-new --subject \"Weekly Sync\" --start 2026-12-08T11:00 --required jane@contoso.com --repeat weekly --until 2026-12-22 --yes
+Without --account, the account matching the attendees' email domain is used."
     )]
     MeetingNew {
         /// Account to book from (default: the one matching the attendees' domain, else the only account)
@@ -510,7 +514,50 @@ matching the attendees' email domain is used."
             value_name = "BOOL"
         )]
         teams: Option<String>,
+        /// Recurrence frequency: daily, weekly, or monthly (omit for a single meeting)
+        #[arg(long, alias = "recurrence", alias = "frequency", value_name = "FREQ")]
+        repeat: Option<String>,
+        /// Repeat every N days/weeks/months, 1-99 (default: 1; requires --repeat)
+        #[arg(long, value_name = "N")]
+        interval: Option<String>,
+        /// Comma-separated weekdays for --repeat weekly, e.g. tue or mon,wed,fri (default: --start weekday)
+        #[arg(long, alias = "days-of-week", value_name = "DAYS")]
+        days: Option<String>,
+        /// Recurrence end date YYYY-MM-DD (inclusive; mutually exclusive with --count)
+        #[arg(long, alias = "end-date", value_name = "DATE")]
+        until: Option<String>,
+        /// Number of occurrences, 1-999 (mutually exclusive with --until)
+        #[arg(long, alias = "occurrences", value_name = "N")]
+        count: Option<String>,
         /// Confirm: actually book the meeting and send invites (without it nothing is booked)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+        yes: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Cancel a meeting or a single occurrence of a recurring series (requires --yes)
+    #[command(
+        name = "meeting-cancel",
+        after_help = "Examples:
+  outlook-web-cli meeting-cancel --account work --id AAMkAGExample --yes
+  outlook-web-cli meeting-cancel --account work --id AAMkAGExample --comment \"Canceling for Christmas Eve.\" --yes
+
+Pass an event or single occurrence --id from `outlook-web-cli agenda`. Passing an occurrence
+id cancels only that occurrence and leaves the rest of the series intact; passing a series
+master id cancels the whole series. Only the organizer can cancel. Nothing is canceled
+without --yes."
+    )]
+    MeetingCancel {
+        /// Account owning the calendar event (required when more than one account is configured)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Event or occurrence id from `outlook-web-cli agenda` (required)
+        #[arg(long, alias = "event-id", value_name = "EVENT_ID")]
+        id: Option<String>,
+        /// Optional cancellation note sent to attendees
+        #[arg(long, alias = "message", alias = "reason", alias = "note", value_name = "TEXT")]
+        comment: Option<String>,
+        /// Confirm: actually cancel the event and notify attendees (without it nothing is canceled)
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         yes: Option<String>,
         #[command(flatten)]
@@ -937,7 +984,7 @@ mod tests {
         }
         let mut count = 0;
         walk(&Cli::command(), "outlook-web-cli", &mut count);
-        assert_eq!(count, 19, "command count changed: update the help too");
+        assert_eq!(count, 20, "command count changed: update the help too");
     }
 
     #[test]
