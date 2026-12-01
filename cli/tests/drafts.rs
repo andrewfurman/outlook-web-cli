@@ -352,3 +352,135 @@ fn inline_images_off_without_allowed_hosts() {
         "image never fetched"
     );
 }
+
+#[test]
+fn draft_file_attachments() {
+    let server = fake();
+    let dir = two_accounts();
+    let token = jwt(json!({ "aud": "https://outlook.office.com", "scp": "Mail.ReadWrite" }));
+    let ctx = ctx(
+        &dir,
+        &[
+            ("OUTLOOK_TEST_TOKEN_FABRIKAM", &token),
+            ("OUTLOOK_REST_BASE_URL", &server.base),
+        ],
+    );
+    let r = |cmd: &str, b: Value, yes: bool| run(&ctx, cmd, &body(b), yes).unwrap();
+
+    let pdf_path = dir.path().join("receipt.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4 fake receipt").unwrap();
+    let txt_path = dir.path().join("notes.txt");
+    std::fs::write(&txt_path, b"hello notes").unwrap();
+
+    // 1. Multiple file attachments on draft-new.
+    let res = r(
+        "draft-new",
+        json!({
+            "account": "fabrikam",
+            "to": "oscar@example.com",
+            "subject": "Expense",
+            "body": "See attached.",
+            "attachments": [
+                pdf_path.to_str().unwrap(),
+                { "path": txt_path.to_str().unwrap(), "name": "trip-notes.txt" }
+            ]
+        }),
+        true,
+    );
+    assert_eq!(res["ok"], json!(true), "{res}");
+    assert_eq!(res["status"], json!("draft_saved"));
+    assert_eq!(
+        res["answer_text"],
+        json!("Draft saved with 2 attachment(s). It's in fabrikam Outlook Drafts and has not been sent.")
+    );
+    assert_eq!(res["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(res["attachments"][0]["name"], json!("receipt.pdf"));
+    assert_eq!(
+        res["attachments"][0]["content_type"],
+        json!("application/pdf")
+    );
+    assert_eq!(res["attachments"][1]["name"], json!("trip-notes.txt"));
+    assert_eq!(res["attachments"][1]["content_type"], json!("text/plain"));
+
+    let att_reqs: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|q| q.path == "/api/v2.0/me/messages/NEW_1/attachments")
+        .collect();
+    assert_eq!(att_reqs.len(), 2);
+    let first = att_reqs[0].json();
+    assert_eq!(
+        first["@odata.type"],
+        json!("#Microsoft.OutlookServices.FileAttachment")
+    );
+    assert_eq!(first["Name"], json!("receipt.pdf"));
+    assert_eq!(first["ContentType"], json!("application/pdf"));
+    assert!(first.get("IsInline").is_none());
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(first["ContentBytes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, b"%PDF-1.4 fake receipt");
+
+    // 2. Single file attachment on draft-reply.
+    server.clear();
+    let reply = r(
+        "draft-reply",
+        json!({
+            "account": "fabrikam",
+            "id": "MSG_1",
+            "body": "Attached.",
+            "attach": pdf_path.to_str().unwrap()
+        }),
+        true,
+    );
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    assert_eq!(
+        reply["answer_text"],
+        json!("Reply draft saved with 1 attachment(s). It's in fabrikam Outlook Drafts and has not been sent.")
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .any(|q| q.path == "/api/v2.0/me/messages/DRAFT_1/attachments"));
+
+    // 3. Missing file is rejected BEFORE creating a draft.
+    server.clear();
+    let missing = r(
+        "draft-new",
+        json!({
+            "account": "fabrikam",
+            "to": "oscar@example.com",
+            "subject": "Bad",
+            "body": "Hi",
+            "attachments": [dir.path().join("nope.pdf").to_str().unwrap()]
+        }),
+        true,
+    );
+    assert_eq!(missing["ok"], json!(false));
+    assert_eq!(missing["status"], json!("invalid_attachment"));
+    assert_eq!(server.count(), 0, "no empty draft created for missing file");
+
+    // 4. Oversized file (> 3 MB) is rejected BEFORE creating a draft.
+    server.clear();
+    let big_path = dir.path().join("huge.bin");
+    std::fs::write(&big_path, vec![0u8; 3 * 1024 * 1024 + 1]).unwrap();
+    let big = r(
+        "draft-new",
+        json!({
+            "account": "fabrikam",
+            "to": "oscar@example.com",
+            "subject": "Too big",
+            "body": "Hi",
+            "attachments": [big_path.to_str().unwrap()]
+        }),
+        true,
+    );
+    assert_eq!(big["ok"], json!(false));
+    assert_eq!(big["status"], json!("invalid_attachment"));
+    assert!(big["error"].as_str().unwrap().contains("over 3 MB"));
+    assert_eq!(
+        server.count(),
+        0,
+        "no empty draft created for oversized file"
+    );
+}
