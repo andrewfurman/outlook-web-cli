@@ -38,6 +38,7 @@ const TOP: &[&str] = &[
     "draft-reply",
     "draft-delete",
     "meeting-new",
+    "meeting-cancel",
 ];
 
 fn auth_subs() -> Vec<String> {

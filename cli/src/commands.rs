@@ -5,7 +5,7 @@ use crate::ctx::Ctx;
 use crate::drafts::{self, NewArgs, ReplyArgs};
 use crate::freebusy::{self, FreeBusyArgs};
 use crate::js::{nn, or, Body};
-use crate::meetings::{self, MeetingArgs};
+use crate::meetings::{self, CancelArgs, MeetingArgs};
 use crate::outlook::{self, AttachmentArgs, MessagesArgs, RangeArgs};
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -206,6 +206,11 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
             ]);
             let location = g("location");
             let teams = n(&["teams", "online_meeting", "onlineMeeting"]);
+            let repeat = o(&["repeat", "recurrence", "frequency"]);
+            let interval = n(&["interval"]);
+            let days = o(&["days", "days_of_week", "daysOfWeek"]);
+            let until = o(&["until", "end_date", "endDate"]);
+            let count = n(&["count", "occurrences", "number_of_occurrences"]);
             meetings::outlook_meeting_new(
                 ctx,
                 MeetingArgs {
@@ -219,6 +224,23 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     description_html: description_html.as_ref(),
                     location: location.as_ref(),
                     teams: teams.as_ref(),
+                    repeat: repeat.as_ref(),
+                    interval: interval.as_ref(),
+                    days: days.as_ref(),
+                    until: until.as_ref(),
+                    count: count.as_ref(),
+                    confirmed,
+                },
+            )
+        }
+        "meeting-cancel" => {
+            let comment = o(&["comment", "message", "reason", "note"]);
+            meetings::outlook_meeting_cancel(
+                ctx,
+                CancelArgs {
+                    account: account.as_ref(),
+                    id: id.as_ref(),
+                    comment: comment.as_ref(),
                     confirmed,
                 },
             )
