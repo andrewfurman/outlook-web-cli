@@ -198,6 +198,7 @@ Outlook's renderer ignores most modern CSS. To get the same result in Outlook we
 - **Tables for anything tabular**, with `border-collapse:collapse` on the table and the full style (font, padding, border) repeated on every `<th>` and `<td>`; cells don't inherit it. A grey row spanning all columns (`colspan`) works as a section heading inside a table.
 - **Plain building blocks:** `<p>`, `<b>`, `<ul>`/`<ol>`, `<a href="https://...">` with absolute URLs, `<br>`. Avoid flexbox, grid, positioning and background images.
 - **Replies:** `draft-reply` puts your HTML above the quoted thread, so write only the new message (greeting, body, sign-off).
+- **Style / punctuation:** Do not use em dashes (`—` / `&mdash;`) when generating email copy unless explicitly asked to or doing so very purposefully; use commas, parentheses, colons, or separate sentences instead.
 
 ### Images: link them, don't attach them
 
