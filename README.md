@@ -236,6 +236,7 @@ OUTLOOK_INLINE_IMAGE_HOSTS=cdn.example.com outlook-web-cli draft-new --json "$(c
 
 - `outlook-web-cli attachments --account work --id DRAFT_ID` lists what's attached: 0 for a hosted-image email, one per `inline_images` entry otherwise.
 - Open `web_link` from the result and read it in Outlook web before sending.
+- **Reviewing drafts in Apple Mail:** HTML replies above Outlook/Word threads can show as white-on-white in Dark Mode, and Apple Mail can wipe text when re-saving replies that carry copied inline `cid:` images. See [docs/APPLE_MAIL_DRAFTS.md](docs/APPLE_MAIL_DRAFTS.md) for the plain-text workaround and details.
 - A saved draft can't be edited from the CLI. To change one, `draft-delete` it (it goes to Deleted Items) and save a new draft. If someone opened the draft in another mail app, look it up again first (`messages --folder drafts`), because the app may have re-saved it under a new id.
 
 ## Tests
