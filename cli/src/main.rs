@@ -338,10 +338,11 @@ Sends the image to a vision model through OpenRouter, so OPENROUTER_API_KEY must
         after_help = "Examples:
   outlook-web-cli draft-new --account work --to jane@contoso.com --subject \"Agenda\" --body \"Hi Jane, here is the agenda.\" --yes
   outlook-web-cli draft-new --account work --to jane@contoso.com,sam@fabrikam.com --cc pat@contoso.com --subject \"Notes\" --body \"See below.\" --yes
-  outlook-web-cli draft-new --account work --to jane@contoso.com --subject \"Report\" --body-html \"<p>Hello <b>Jane</b></p>\" --yes
+  outlook-web-cli draft-new --account work --to jane@contoso.com --subject \"Report\" --body-html \"<p>Hello <b>Jane</b></p>\" --attach ./report.xlsx --yes
 
 The draft is saved in Drafts, never sent. Without --yes nothing is saved (the command only
 explains what it would do). --to is required; give --body or --body-html.
+Pass --attach <PATH> (repeatable) to attach local files up to 3 MB each.
 Inline images need --json, e.g. --json '{\"inline_images\":[{\"url\":\"https://example.com/a.png\",\"content_id\":\"shot1\"}]}'."
     )]
     DraftNew {
@@ -363,6 +364,9 @@ Inline images need --json, e.g. --json '{\"inline_images\":[{\"url\":\"https://e
         /// HTML body (used instead of --body)
         #[arg(long, alias = "html", value_name = "HTML")]
         body_html: Option<String>,
+        /// File path to attach (repeatable, up to 3 MB per file)
+        #[arg(long, alias = "attachment", value_name = "PATH")]
+        attach: Vec<String>,
         /// Confirm: actually save the draft (without it nothing is saved)
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         yes: Option<String>,
@@ -402,6 +406,9 @@ explains what it would do). --id and --body (or --body-html) are required."
         /// Extra Cc recipient(s), comma-separated
         #[arg(long, value_name = "ADDRESSES")]
         add_cc: Option<String>,
+        /// File path to attach (repeatable, up to 3 MB per file)
+        #[arg(long, alias = "attachment", value_name = "PATH")]
+        attach: Vec<String>,
         /// Confirm: actually save the draft (without it nothing is saved)
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         yes: Option<String>,
@@ -623,6 +630,8 @@ fn body_from_matches(m: &ArgMatches) -> Body {
         }
         if let Ok(Some(v)) = m.try_get_one::<String>(id) {
             body.insert(id.to_string(), json!(v));
+        } else if let Ok(Some(vals)) = m.try_get_many::<String>(id) {
+            body.insert(id.to_string(), json!(vals.collect::<Vec<_>>()));
         }
     }
     body

@@ -150,6 +150,7 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
             let reply_all = n(&["reply_all", "replyAll"]);
             let add_to = o(&["add_to", "addTo"]);
             let add_cc = o(&["add_cc", "addCc"]);
+            let attachments = n(&["attach", "attachment", "attachments"]);
             drafts::outlook_draft_reply(
                 ctx,
                 ReplyArgs {
@@ -161,12 +162,14 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     add_to: add_to.as_ref(),
                     add_cc: add_cc.as_ref(),
                     inline_images: images.as_ref(),
+                    attachments: attachments.as_ref(),
                     confirmed,
                 },
             )
         }
         "draft-new" => {
             let (to, cc, subject) = (g("to"), g("cc"), g("subject"));
+            let attachments = n(&["attach", "attachment", "attachments"]);
             drafts::outlook_draft_new(
                 ctx,
                 NewArgs {
@@ -177,6 +180,7 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     body: text.as_ref(),
                     body_html: html.as_ref(),
                     inline_images: images.as_ref(),
+                    attachments: attachments.as_ref(),
                     confirmed,
                 },
             )

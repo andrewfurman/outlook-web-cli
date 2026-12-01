@@ -352,3 +352,110 @@ fn inline_images_off_without_allowed_hosts() {
         "image never fetched"
     );
 }
+
+#[test]
+fn draft_file_attachments() {
+    let server = fake();
+    let dir = two_accounts();
+    let token = rest_token();
+    let ctx = ctx(
+        &dir,
+        &[
+            ("OUTLOOK_TEST_TOKEN", &token),
+            ("OUTLOOK_REST_BASE_URL", &server.base),
+        ],
+    );
+    let xlsx = dir.path().join("tickets.xlsx");
+    let csv = dir.path().join("summary.csv");
+    std::fs::write(&xlsx, b"PK\x03\x04FAKE_XLSX").unwrap();
+    std::fs::write(&csv, b"a,b\n1,2\n").unwrap();
+
+    // Missing file fails before creating a draft.
+    let missing = run(
+        &ctx,
+        "draft-new",
+        &body(json!({
+            "account": "contoso",
+            "to": "a@example.com",
+            "body": "hi",
+            "attach": [dir.path().join("nope.xlsx").to_string_lossy()]
+        })),
+        true,
+    )
+    .unwrap();
+    assert_eq!(missing["ok"], json!(false));
+    assert_eq!(missing["status"], json!("invalid_attachment"));
+    assert_eq!(server.count(), 0);
+
+    // Attach .xlsx and .csv to draft-new.
+    let res = run(
+        &ctx,
+        "draft-new",
+        &body(json!({
+            "account": "contoso",
+            "to": "a@example.com",
+            "subject": "Tickets",
+            "body": "Attached.",
+            "attach": [xlsx.to_string_lossy(), csv.to_string_lossy()]
+        })),
+        true,
+    )
+    .unwrap();
+    assert_eq!(res["ok"], json!(true), "{res}");
+    assert_eq!(res["status"], json!("draft_saved"));
+    assert_eq!(res["attachments"], json!(["tickets.xlsx", "summary.csv"]));
+    assert!(res["answer_text"]
+        .as_str()
+        .unwrap()
+        .contains("2 attachment(s)"));
+
+    let att_reqs: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|q| q.path == "/api/v2.0/me/messages/NEW_1/attachments")
+        .collect();
+    assert_eq!(att_reqs.len(), 2);
+    let first = att_reqs[0].json();
+    assert_eq!(
+        first["@odata.type"],
+        json!("#Microsoft.OutlookServices.FileAttachment")
+    );
+    assert_eq!(first["Name"], json!("tickets.xlsx"));
+    assert_eq!(
+        first["ContentType"],
+        json!("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    );
+    assert_eq!(
+        first["ContentBytes"],
+        json!(base64::engine::general_purpose::STANDARD.encode(b"PK\x03\x04FAKE_XLSX"))
+    );
+    assert!(first.get("IsInline").is_none());
+
+    let second = att_reqs[1].json();
+    assert_eq!(second["Name"], json!("summary.csv"));
+    assert_eq!(second["ContentType"], json!("text/csv"));
+
+    // Also works on draft-reply with custom name via JSON object.
+    server.clear();
+    let reply = run(
+        &ctx,
+        "draft-reply",
+        &body(json!({
+            "account": "contoso",
+            "id": "MSG_1",
+            "body": "See attached.",
+            "attachments": [{ "path": xlsx.to_string_lossy(), "name": "UW_Tickets.xlsx" }]
+        })),
+        true,
+    )
+    .unwrap();
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    assert_eq!(reply["attachments"], json!(["UW_Tickets.xlsx"]));
+    let reply_att = server
+        .requests()
+        .into_iter()
+        .find(|q| q.path == "/api/v2.0/me/messages/DRAFT_1/attachments")
+        .unwrap()
+        .json();
+    assert_eq!(reply_att["Name"], json!("UW_Tickets.xlsx"));
+}
