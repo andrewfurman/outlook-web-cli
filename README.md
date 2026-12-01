@@ -202,6 +202,7 @@ Outlook's renderer ignores most modern CSS. To get the same result in Outlook we
 - **Tables for anything tabular**, with `border-collapse:collapse` on the table and the full style (font, padding, border) repeated on every `<th>` and `<td>`; cells don't inherit it. A grey row spanning all columns (`colspan`) works as a section heading inside a table.
 - **Plain building blocks:** `<p>`, `<b>`, `<ul>`/`<ol>`, `<a href="https://...">` with absolute URLs, `<br>`. Avoid flexbox, grid, positioning and background images.
 - **Replies:** `draft-reply` puts your HTML above the quoted thread, so write only the new message (greeting, body, sign-off).
+- **Style / punctuation:** Do not use em dashes (`—` / `&mdash;`) when generating email copy unless explicitly asked to or doing so very purposefully; use commas, parentheses, colons, or separate sentences instead.
 
 ### Images: link them, don't attach them
 
@@ -240,6 +241,7 @@ OUTLOOK_INLINE_IMAGE_HOSTS=cdn.example.com outlook-web-cli draft-new --json "$(c
 
 - `outlook-web-cli attachments --account work --id DRAFT_ID` lists what's attached: 0 for a hosted-image email, one per `inline_images` entry otherwise.
 - Open `web_link` from the result and read it in Outlook web before sending.
+- **Reviewing drafts in Apple Mail:** HTML replies above Outlook/Word threads can show as white-on-white in Dark Mode, and Apple Mail can wipe text when re-saving replies that carry copied inline `cid:` images. See [docs/APPLE_MAIL_DRAFTS.md](docs/APPLE_MAIL_DRAFTS.md) for the plain-text workaround and details.
 - A saved draft can't be edited from the CLI. To change one, `draft-delete` it (it goes to Deleted Items) and save a new draft. If someone opened the draft in another mail app, look it up again first (`messages --folder drafts`), because the app may have re-saved it under a new id.
 
 ## Booking meetings
