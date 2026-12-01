@@ -231,7 +231,6 @@ fn meeting_new_without_teams_and_validation() {
     assert_eq!(server.count(), 0);
 }
 
-
 #[test]
 fn meeting_new_recurring_weekly_daily_monthly_and_validation() {
     let server = fake();
@@ -366,8 +365,14 @@ fn meeting_cancel_single_occurrence_and_guards() {
     let r = |b: Value, yes: bool| run(&ctx, "meeting-cancel", &body(b), yes).unwrap();
 
     // Missing --id and --account
-    assert_eq!(r(json!({ "account": "fabrikam" }), true)["field"], json!("id"));
-    assert_eq!(r(json!({ "id": "OCC_DEC24" }), true)["field"], json!("account"));
+    assert_eq!(
+        r(json!({ "account": "fabrikam" }), true)["field"],
+        json!("id")
+    );
+    assert_eq!(
+        r(json!({ "id": "OCC_DEC24" }), true)["field"],
+        json!("account")
+    );
 
     // Confirmation gate: zero network calls without --yes
     let preview = r(

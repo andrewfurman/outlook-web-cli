@@ -555,7 +555,13 @@ without --yes."
         #[arg(long, alias = "event-id", value_name = "EVENT_ID")]
         id: Option<String>,
         /// Optional cancellation note sent to attendees
-        #[arg(long, alias = "message", alias = "reason", alias = "note", value_name = "TEXT")]
+        #[arg(
+            long,
+            alias = "message",
+            alias = "reason",
+            alias = "note",
+            value_name = "TEXT"
+        )]
         comment: Option<String>,
         /// Confirm: actually cancel the event and notify attendees (without it nothing is canceled)
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]

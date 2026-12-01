@@ -529,12 +529,11 @@ pub fn outlook_meeting_new(ctx: &Ctx, a: MeetingArgs) -> Result<Value> {
         Ok(b) => b,
         Err(v) => return Ok(v),
     };
-    let recurrence = match build_recurrence(
-        start_dt, a.repeat, a.interval, a.days, a.until, a.count,
-    ) {
-        Ok(r) => r,
-        Err(v) => return Ok(v),
-    };
+    let recurrence =
+        match build_recurrence(start_dt, a.repeat, a.interval, a.days, a.until, a.count) {
+            Ok(r) => r,
+            Err(v) => return Ok(v),
+        };
 
     let (attendees_json, req_addrs, opt_addrs) = build_attendees(a.required, a.optional);
     let all_addrs: Vec<String> = req_addrs.iter().chain(opt_addrs.iter()).cloned().collect();
@@ -729,7 +728,10 @@ fn rest_get_event(ctx: &Ctx, token: &str, id: &str) -> Result<Resp> {
     let url = api_url(
         &rest_base(ctx),
         &format!("/api/v2.0/me/events/{}", enc(id)),
-        &[("$select", "Id,Subject,Start,End,Type,IsOrganizer,IsCancelled".to_string())],
+        &[(
+            "$select",
+            "Id,Subject,Start,End,Type,IsOrganizer,IsCancelled".to_string(),
+        )],
     )?;
     let req = ctx
         .http
