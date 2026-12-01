@@ -383,3 +383,65 @@ fn auth_commands_end_to_end() {
         json!("error")
     );
 }
+
+#[test]
+fn draft_new_attach_flag_repeats_via_cli() {
+    let server = Fake::start(|req| {
+        if req.method == "POST" && req.path == "/api/v2.0/me/messages" {
+            let b = req.json();
+            return Reply::json(
+                201,
+                json!({
+                    "Id": "NEW_CLI_1",
+                    "Subject": b["Subject"],
+                    "IsDraft": true,
+                    "ToRecipients": b["ToRecipients"],
+                    "CcRecipients": b["CcRecipients"],
+                    "WebLink": ""
+                }),
+            );
+        }
+        if req.method == "POST" && req.path == "/api/v2.0/me/messages/NEW_CLI_1/attachments" {
+            return Reply::json(201, json!({ "Id": "ATT_CLI" }));
+        }
+        Reply::not_found()
+    });
+    let dir = two_accounts();
+    let token = jwt(json!({ "aud": "https://outlook.office.com", "scp": "Mail.ReadWrite" }));
+    let f1 = dir.path().join("one.pdf");
+    let f2 = dir.path().join("two.txt");
+    std::fs::write(&f1, b"%PDF-1.4 one").unwrap();
+    std::fs::write(&f2, b"two").unwrap();
+
+    let out = cli(&dir)
+        .env("OUTLOOK_REST_BASE_URL", &server.base)
+        .env("OUTLOOK_TEST_TOKEN", &token)
+        .args([
+            "draft-new",
+            "--account",
+            "contoso",
+            "--to",
+            "pat@contoso.com",
+            "--subject",
+            "Receipts",
+            "--body",
+            "Attached.",
+            "--attach",
+            f1.to_str().unwrap(),
+            "--attach",
+            f2.to_str().unwrap(),
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_out(&out);
+    assert_eq!(v["status"], json!("draft_saved"));
+    assert_eq!(v["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(v["attachments"][0]["name"], json!("one.pdf"));
+    assert_eq!(v["attachments"][1]["name"], json!("two.txt"));
+}

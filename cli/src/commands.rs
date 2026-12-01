@@ -34,6 +34,7 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
     let text = o(&["body", "message", "text"]);
     let html = o(&["body_html", "bodyHtml", "html"]);
     let images = o(&["inline_images", "inlineImages"]);
+    let files = o(&["attachments", "attach", "attachment"]);
     match name {
         "status" => outlook::outlook_status(ctx, account.as_ref()),
         "messages" => {
@@ -161,6 +162,7 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     add_to: add_to.as_ref(),
                     add_cc: add_cc.as_ref(),
                     inline_images: images.as_ref(),
+                    attachments: files.as_ref(),
                     confirmed,
                 },
             )
@@ -177,6 +179,7 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     body: text.as_ref(),
                     body_html: html.as_ref(),
                     inline_images: images.as_ref(),
+                    attachments: files.as_ref(),
                     confirmed,
                 },
             )

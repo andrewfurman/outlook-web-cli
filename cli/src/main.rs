@@ -339,10 +339,11 @@ Sends the image to a vision model through OpenRouter, so OPENROUTER_API_KEY must
         after_help = "Examples:
   outlook-web-cli draft-new --account work --to jane@contoso.com --subject \"Agenda\" --body \"Hi Jane, here is the agenda.\" --yes
   outlook-web-cli draft-new --account work --to jane@contoso.com,sam@fabrikam.com --cc pat@contoso.com --subject \"Notes\" --body \"See below.\" --yes
-  outlook-web-cli draft-new --account work --to jane@contoso.com --subject \"Report\" --body-html \"<p>Hello <b>Jane</b></p>\" --yes
+  outlook-web-cli draft-new --account work --to jane@contoso.com --subject \"Report\" --body-html \"<p>Hello <b>Jane</b></p>\" --attach ./report.pdf --yes
 
 The draft is saved in Drafts, never sent. Without --yes nothing is saved (the command only
 explains what it would do). --to is required; give --body or --body-html.
+Repeat --attach PATH to attach local files (up to 3 MB each).
 Inline images need --json, e.g. --json '{\"inline_images\":[{\"url\":\"https://example.com/a.png\",\"content_id\":\"shot1\"}]}'."
     )]
     DraftNew {
@@ -364,6 +365,9 @@ Inline images need --json, e.g. --json '{\"inline_images\":[{\"url\":\"https://e
         /// HTML body (used instead of --body)
         #[arg(long, alias = "html", value_name = "HTML")]
         body_html: Option<String>,
+        /// Local file to attach (repeat for multiple files; up to 3 MB each)
+        #[arg(long, alias = "attachment", action = clap::ArgAction::Append, value_name = "PATH")]
+        attach: Vec<String>,
         /// Confirm: actually save the draft (without it nothing is saved)
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         yes: Option<String>,
@@ -375,11 +379,12 @@ Inline images need --json, e.g. --json '{\"inline_images\":[{\"url\":\"https://e
         name = "draft-reply",
         after_help = "Examples:
   outlook-web-cli draft-reply --account work --id AAMkAGExample --body \"Thanks, done.\" --yes
-  outlook-web-cli draft-reply --account work --id AAMkAGExample --reply-all --body \"Agreed.\" --yes
+  outlook-web-cli draft-reply --account work --id AAMkAGExample --reply-all --body \"Agreed.\" --attach ./receipt.pdf --yes
   outlook-web-cli draft-reply --account work --id AAMkAGExample --body \"Adding Sam.\" --add-to sam@fabrikam.com --add-cc pat@contoso.com --yes
 
 The reply is saved in Drafts, never sent. Without --yes nothing is saved (the command only
-explains what it would do). --id and --body (or --body-html) are required."
+explains what it would do). --id and --body (or --body-html) are required.
+Repeat --attach PATH to attach local files (up to 3 MB each)."
     )]
     DraftReply {
         /// Account that holds the message; see `accounts` for names
@@ -403,6 +408,9 @@ explains what it would do). --id and --body (or --body-html) are required."
         /// Extra Cc recipient(s), comma-separated
         #[arg(long, value_name = "ADDRESSES")]
         add_cc: Option<String>,
+        /// Local file to attach (repeat for multiple files; up to 3 MB each)
+        #[arg(long, alias = "attachment", action = clap::ArgAction::Append, value_name = "PATH")]
+        attach: Vec<String>,
         /// Confirm: actually save the draft (without it nothing is saved)
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         yes: Option<String>,
@@ -666,7 +674,7 @@ fn out(result: &Value) {
     }
 }
 
-/// The flags given on the command line, as a snake_case body (values as strings).
+/// The flags given on the command line, as a snake_case body (values as strings or arrays).
 fn body_from_matches(m: &ArgMatches) -> Body {
     let mut body = Map::new();
     for id in m.ids() {
@@ -674,8 +682,13 @@ fn body_from_matches(m: &ArgMatches) -> Body {
         if matches!(id, "json" | "yes") || m.value_source(id) != Some(ValueSource::CommandLine) {
             continue;
         }
-        if let Ok(Some(v)) = m.try_get_one::<String>(id) {
-            body.insert(id.to_string(), json!(v));
+        if let Ok(Some(vals)) = m.try_get_many::<String>(id) {
+            let items: Vec<Value> = vals.map(|v| json!(v)).collect();
+            if items.len() == 1 {
+                body.insert(id.to_string(), items.into_iter().next().unwrap());
+            } else if !items.is_empty() {
+                body.insert(id.to_string(), Value::Array(items));
+            }
         }
     }
     body

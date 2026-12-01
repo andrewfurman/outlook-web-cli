@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 const MAX_INLINE_IMAGE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = 3 * 1024 * 1024;
 
 static SEND_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)/send(\?|$)").unwrap());
 static BODY_TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<body[^>]*>").unwrap());
@@ -405,6 +406,186 @@ fn with_image_failure(mut result: Value, error: String) -> Value {
     result
 }
 
+fn with_attachment_failure(mut result: Value, error: String) -> Value {
+    result["ok"] = json!(false);
+    result["status"] = json!("attachment_failed");
+    result["error"] = json!(error);
+    result
+}
+
+fn invalid_attachment(error: String) -> Value {
+    json!({
+        "ok": false,
+        "status": "invalid_attachment",
+        "error": error,
+        "message": error,
+        "answer_text": error,
+    })
+}
+
+struct PreparedAttachment {
+    name: String,
+    content_type: String,
+    bytes: Vec<u8>,
+}
+
+fn guess_content_type(name: &str) -> &'static str {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("txt") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("html" | "htm") => "text/html",
+        Some("json") => "application/json",
+        Some("xml") => "application/xml",
+        Some("zip") => "application/zip",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("eml") => "message/rfc822",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Reads and validates local file attachments before creating the draft so a bad path or
+/// oversized file never leaves an empty draft behind.
+fn prepare_attachments(
+    attachments: Option<&Value>,
+) -> std::result::Result<Vec<PreparedAttachment>, String> {
+    let items: Vec<Value> = match attachments {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(a)) => a.clone(),
+        Some(Value::String(s)) if !s.trim().is_empty() => vec![Value::String(s.clone())],
+        Some(Value::Object(_)) => vec![attachments.unwrap().clone()],
+        Some(Value::String(_)) => return Ok(Vec::new()),
+        Some(_) => {
+            return Err(
+                "Attachments must be a file path, an array of paths, or attachment objects.".into(),
+            )
+        }
+    };
+
+    let mut prepared = Vec::with_capacity(items.len());
+    for item in &items {
+        let (path_str, custom_name, custom_type) = match item {
+            Value::String(s) => (s.trim().to_string(), String::new(), String::new()),
+            Value::Object(o) => {
+                let path = normalize_string(o.get("path").or_else(|| o.get("file")));
+                let name = normalize_string(o.get("name"));
+                let content_type = normalize_string(
+                    o.get("content_type")
+                        .filter(|v| js::truthy(v))
+                        .or_else(|| o.get("contentType")),
+                );
+                (path, name, content_type)
+            }
+            _ => {
+                return Err(
+                    "Each attachment must be a file path string or an object with a path.".into(),
+                )
+            }
+        };
+        if path_str.is_empty() {
+            return Err("Each attachment needs a non-empty file path.".into());
+        }
+        let path = std::path::Path::new(&path_str);
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("Couldn't read attachment '{path_str}': {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("Attachment '{path_str}' is not a regular file."));
+        }
+        if meta.len() as usize > MAX_ATTACHMENT_BYTES {
+            return Err(format!(
+                "Attachment '{path_str}' is over 3 MB ({} bytes).",
+                meta.len()
+            ));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("Couldn't read attachment '{path_str}': {e}"))?;
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(format!(
+                "Attachment '{path_str}' is over 3 MB ({} bytes).",
+                bytes.len()
+            ));
+        }
+        let name = if !custom_name.is_empty() {
+            custom_name
+        } else {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("attachment")
+                .to_string()
+        };
+        let content_type = if !custom_type.is_empty() {
+            custom_type
+        } else {
+            guess_content_type(&name).to_string()
+        };
+        prepared.push(PreparedAttachment {
+            name,
+            content_type,
+            bytes,
+        });
+    }
+    Ok(prepared)
+}
+
+fn attach_files(
+    ctx: &Ctx,
+    token: &str,
+    draft_id: &str,
+    files: &[PreparedAttachment],
+) -> Result<std::result::Result<Vec<Value>, String>> {
+    let mut attached = Vec::with_capacity(files.len());
+    for file in files {
+        let saved = rest_write(
+            ctx,
+            token,
+            "POST",
+            &format!("me/messages/{}/attachments", enc(draft_id)),
+            Some(&json!({
+                "@odata.type": "#Microsoft.OutlookServices.FileAttachment",
+                "Name": file.name,
+                "ContentType": file.content_type,
+                "ContentBytes": base64::engine::general_purpose::STANDARD.encode(&file.bytes),
+            })),
+        )?;
+        if !saved.ok {
+            return Ok(Err(if saved.error.is_empty() {
+                format!("Outlook rejected attachment '{}'.", file.name)
+            } else {
+                saved.error
+            }));
+        }
+        attached.push(json!({
+            "name": file.name,
+            "content_type": file.content_type,
+            "size_bytes": file.bytes.len(),
+        }));
+    }
+    Ok(Ok(attached))
+}
+
+fn draft_saved_label(base: &str, inline_count: usize, file_count: usize) -> String {
+    match (inline_count, file_count) {
+        (0, 0) => format!("{base}."),
+        (n, 0) => format!("{base} with {n} inline image(s)."),
+        (0, a) => format!("{base} with {a} attachment(s)."),
+        (n, a) => format!("{base} with {n} inline image(s) and {a} attachment(s)."),
+    }
+}
+
 pub struct ReplyArgs<'a> {
     pub account: Option<&'a Value>,
     pub id: Option<&'a Value>,
@@ -414,6 +595,7 @@ pub struct ReplyArgs<'a> {
     pub add_to: Option<&'a Value>,
     pub add_cc: Option<&'a Value>,
     pub inline_images: Option<&'a Value>,
+    pub attachments: Option<&'a Value>,
     pub confirmed: bool,
 }
 
@@ -436,6 +618,10 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
             target.label
         )));
     }
+    let prepared_files = match prepare_attachments(a.attachments) {
+        Ok(files) => files,
+        Err(e) => return Ok(invalid_attachment(e)),
+    };
     let Some(auth) = draft_token(ctx, &target) else {
         return Ok(no_draft_token(&target));
     };
@@ -511,22 +697,41 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
     } else {
         "Reply draft saved"
     };
-    match attach_inline_images(ctx, &auth.token, &draft_id, a.inline_images)? {
-        Err(e) => Ok(with_image_failure(
-            draft_result(
-                &target,
-                &saved,
-                &format!("{label}, but an image couldn't be attached."),
-            ),
-            e,
-        )),
-        Ok(0) => Ok(draft_result(&target, &saved, &format!("{label}."))),
-        Ok(n) => Ok(draft_result(
-            &target,
-            &saved,
-            &format!("{label} with {n} inline image(s)."),
-        )),
+    let inline_count = match attach_inline_images(ctx, &auth.token, &draft_id, a.inline_images)? {
+        Err(e) => {
+            return Ok(with_image_failure(
+                draft_result(
+                    &target,
+                    &saved,
+                    &format!("{label}, but an image couldn't be attached."),
+                ),
+                e,
+            ))
+        }
+        Ok(n) => n,
+    };
+    let attached_files = match attach_files(ctx, &auth.token, &draft_id, &prepared_files)? {
+        Err(e) => {
+            return Ok(with_attachment_failure(
+                draft_result(
+                    &target,
+                    &saved,
+                    &format!("{label}, but a file couldn't be attached."),
+                ),
+                e,
+            ))
+        }
+        Ok(files) => files,
+    };
+    let mut out = draft_result(
+        &target,
+        &saved,
+        &draft_saved_label(label, inline_count, attached_files.len()),
+    );
+    if !attached_files.is_empty() {
+        out["attachments"] = Value::Array(attached_files);
     }
+    Ok(out)
 }
 
 pub struct NewArgs<'a> {
@@ -537,6 +742,7 @@ pub struct NewArgs<'a> {
     pub body: Option<&'a Value>,
     pub body_html: Option<&'a Value>,
     pub inline_images: Option<&'a Value>,
+    pub attachments: Option<&'a Value>,
     pub confirmed: bool,
 }
 
@@ -557,6 +763,10 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
             target.label
         )));
     }
+    let prepared_files = match prepare_attachments(a.attachments) {
+        Ok(files) => files,
+        Err(e) => return Ok(invalid_attachment(e)),
+    };
     let Some(auth) = draft_token(ctx, &target) else {
         return Ok(no_draft_token(&target));
     };
@@ -587,22 +797,41 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
     } else {
         id
     };
-    match attach_inline_images(ctx, &auth.token, &id, a.inline_images)? {
-        Err(e) => Ok(with_image_failure(
-            draft_result(
-                &target,
-                &draft,
-                "Draft saved, but an image couldn't be attached.",
-            ),
-            e,
-        )),
-        Ok(0) => Ok(draft_result(&target, &draft, "Draft saved.")),
-        Ok(n) => Ok(draft_result(
-            &target,
-            &draft,
-            &format!("Draft saved with {n} inline image(s)."),
-        )),
+    let inline_count = match attach_inline_images(ctx, &auth.token, &id, a.inline_images)? {
+        Err(e) => {
+            return Ok(with_image_failure(
+                draft_result(
+                    &target,
+                    &draft,
+                    "Draft saved, but an image couldn't be attached.",
+                ),
+                e,
+            ))
+        }
+        Ok(n) => n,
+    };
+    let attached_files = match attach_files(ctx, &auth.token, &id, &prepared_files)? {
+        Err(e) => {
+            return Ok(with_attachment_failure(
+                draft_result(
+                    &target,
+                    &draft,
+                    "Draft saved, but a file couldn't be attached.",
+                ),
+                e,
+            ))
+        }
+        Ok(files) => files,
+    };
+    let mut out = draft_result(
+        &target,
+        &draft,
+        &draft_saved_label("Draft saved", inline_count, attached_files.len()),
+    );
+    if !attached_files.is_empty() {
+        out["attachments"] = Value::Array(attached_files);
     }
+    Ok(out)
 }
 
 /// Moves a draft to Deleted Items (recoverable). Anything that isn't a draft is refused.

@@ -238,6 +238,17 @@ OUTLOOK_INLINE_IMAGE_HOSTS=cdn.example.com outlook-web-cli draft-new --json "$(c
 <a href="https://www.loom.com/share/VIDEO_ID"><img src="https://cdn.example.com/video-thumb.jpg" alt="Watch the video" width="560" style="display:block;max-width:560px;height:auto"></a>
 ```
 
+### File attachments
+
+`draft-new` and `draft-reply` accept local file attachments (up to 3 MB each) via repeatable `--attach` flags or via `"attachments"` in `--json`:
+
+```bash
+outlook-web-cli draft-new --account work --to jane@contoso.com --subject "Expense receipt" \
+  --body "PDF receipt attached." --attach ./receipt.pdf --yes
+```
+
+In `--json`, `"attachments"` can be a list of file paths or `{ "path": "...", "name": "...", "content_type": "..." }` objects (where `name` and `content_type` are optional overrides). Files are validated before the draft is created so a missing or oversized file never leaves an empty draft behind.
+
 ### Check the draft, and change it
 
 - `outlook-web-cli attachments --account work --id DRAFT_ID` lists what's attached: 0 for a hosted-image email, one per `inline_images` entry otherwise.
