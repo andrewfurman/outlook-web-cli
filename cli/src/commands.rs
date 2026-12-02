@@ -1,6 +1,7 @@
 //! Command name -> handler taking a snake_case (or camelCase) body, as the CLI's flags
 //! and `--json` produce. Draft commands do nothing until `confirmed` is true.
 
+use crate::contacts::{self, ContactDeleteArgs, ContactNewArgs, ContactUpdateArgs, ContactsArgs};
 use crate::ctx::Ctx;
 use crate::drafts::{self, NewArgs, ReplyArgs};
 use crate::freebusy::{self, FreeBusyArgs};
@@ -23,6 +24,11 @@ pub const COMMANDS: &[&str] = &[
     "draft-new",
     "draft-delete",
     "meeting-new",
+    "meeting-cancel",
+    "contacts",
+    "contact-new",
+    "contact-update",
+    "contact-delete",
 ];
 
 pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value> {
@@ -244,6 +250,94 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     account: account.as_ref(),
                     id: id.as_ref(),
                     comment: comment.as_ref(),
+                    confirmed,
+                },
+            )
+        }
+        "contacts" => {
+            let q = o(&["query", "search"]);
+            let limit = o(&["limit", "max_results", "maxResults"]);
+            contacts::outlook_contacts(
+                ctx,
+                ContactsArgs {
+                    account: account.as_ref(),
+                    query: q.as_ref(),
+                    limit: limit.as_ref(),
+                },
+            )
+        }
+        "contact-new" => {
+            let email = o(&["email", "emails", "address"]);
+            let first_name = o(&["first_name", "firstName", "given_name", "givenName"]);
+            let last_name = o(&["last_name", "lastName", "surname"]);
+            let display_name = o(&["display_name", "displayName", "name"]);
+            let company = o(&["company", "company_name", "companyName"]);
+            let job_title = o(&["job_title", "jobTitle", "title"]);
+            let mobile_phone = o(&["mobile_phone", "mobilePhone", "phone"]);
+            let business_phone = o(&["business_phone", "businessPhone"]);
+            let notes = o(&["notes", "personal_notes", "personalNotes"]);
+            contacts::outlook_contact_new(
+                ctx,
+                ContactNewArgs {
+                    account: account.as_ref(),
+                    email: email.as_ref(),
+                    first_name: first_name.as_ref(),
+                    last_name: last_name.as_ref(),
+                    display_name: display_name.as_ref(),
+                    company: company.as_ref(),
+                    job_title: job_title.as_ref(),
+                    mobile_phone: mobile_phone.as_ref(),
+                    business_phone: business_phone.as_ref(),
+                    notes: notes.as_ref(),
+                    confirmed,
+                },
+            )
+        }
+        "contact-update" => {
+            let cid = o(&["id", "contact_id", "contactId"]);
+            let email = o(&["email", "emails", "address"]);
+            let first_name = o(&["first_name", "firstName", "given_name", "givenName"]);
+            let last_name = o(&["last_name", "lastName", "surname"]);
+            let display_name = o(&["display_name", "displayName", "name"]);
+            let company = o(&["company", "company_name", "companyName"]);
+            let job_title = o(&["job_title", "jobTitle", "title"]);
+            let mobile_phone = o(&["mobile_phone", "mobilePhone", "phone"]);
+            let business_phone = o(&["business_phone", "businessPhone"]);
+            let notes = o(&["notes", "personal_notes", "personalNotes"]);
+            contacts::outlook_contact_update(
+                ctx,
+                ContactUpdateArgs {
+                    account: account.as_ref(),
+                    id: cid.as_ref(),
+                    email: email.as_ref(),
+                    first_name: first_name.as_ref(),
+                    last_name: last_name.as_ref(),
+                    display_name: display_name.as_ref(),
+                    company: company.as_ref(),
+                    job_title: job_title.as_ref(),
+                    mobile_phone: mobile_phone.as_ref(),
+                    business_phone: business_phone.as_ref(),
+                    notes: notes.as_ref(),
+                    confirmed,
+                },
+            )
+        }
+        "contact-delete" => {
+            let cid = o(&["id", "contact_id", "contactId"]);
+            let em = n(&["emergency", "special_use_only", "specialUseOnly"]);
+            let emergency = match em.as_ref() {
+                Some(Value::Bool(true)) => true,
+                Some(Value::String(s)) => {
+                    s.eq_ignore_ascii_case("true") || s == "1" || s.eq_ignore_ascii_case("yes")
+                }
+                _ => false,
+            };
+            contacts::outlook_contact_delete(
+                ctx,
+                ContactDeleteArgs {
+                    account: account.as_ref(),
+                    id: cid.as_ref(),
+                    emergency,
                     confirmed,
                 },
             )
