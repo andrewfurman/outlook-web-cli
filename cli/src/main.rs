@@ -38,12 +38,16 @@ COMMANDS
   freebusy            When people are busy, and the slots when everyone is free
   attachments         List attachments, or fetch their base64 data
   attachment-inspect  Describe and transcribe an image attachment
+  contacts            List or search Outlook contacts
  Change (need --yes; mail is never sent)
   draft-new           Save a new draft
   draft-reply         Save a reply or reply-all draft
   draft-delete        Move a draft to Deleted Items
   meeting-new         Book a single or recurring meeting (Teams link on by default)
   meeting-cancel      Cancel a meeting or single occurrence with an optional note
+  contact-new         Create a new Outlook contact
+  contact-update      Modify an existing Outlook contact
+  contact-delete      EMERGENCY / SPECIAL USE ONLY: permanently delete a contact
 
 EXAMPLES
   {name} accounts
@@ -577,6 +581,154 @@ without --yes."
         #[command(flatten)]
         common: Common,
     },
+    /// List or search Outlook contacts
+    #[command(after_help = "Examples:
+  outlook-web-cli contacts --account adga
+  outlook-web-cli contacts --account adga --query \"phil\"
+  outlook-web-cli contacts --query \"covernode.io\" --limit 50
+
+Without --query, lists contacts alphabetically by display name. With --query, matches
+case-insensitively against display name, first/last name, email, company, and job title.")]
+    Contacts {
+        /// Account name, alias, email domain or address, or `all` (default: every account)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Optional search filter (matches name, email, company, job title, phone, or notes)
+        #[arg(long, alias = "search", value_name = "TEXT")]
+        query: Option<String>,
+        /// How many contacts to return, 1-200 (default 50)
+        #[arg(long, visible_alias = "max-results", value_name = "N")]
+        limit: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Create a new Outlook contact (requires --yes)
+    #[command(
+        name = "contact-new",
+        after_help = "Examples:
+  outlook-web-cli contact-new --account adga --first-name Phil --last-name Mayer --email phil@covernode.io --company CoverNode --yes
+  outlook-web-cli contact-new --account adga --display-name \"Neill Silva\" --email neill@covernode.io --yes
+
+Nothing is saved without --yes."
+    )]
+    ContactNew {
+        /// Account to save the contact in (required when more than one account is configured)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Email address (or comma-separated addresses)
+        #[arg(long, alias = "emails", alias = "address", value_name = "ADDRESS")]
+        email: Option<String>,
+        /// Contact first / given name
+        #[arg(long, alias = "given-name", value_name = "NAME")]
+        first_name: Option<String>,
+        /// Contact last / family name
+        #[arg(long, alias = "surname", value_name = "NAME")]
+        last_name: Option<String>,
+        /// Display name (defaults to first + last name or email)
+        #[arg(long, alias = "name", value_name = "NAME")]
+        display_name: Option<String>,
+        /// Company / organization name
+        #[arg(long, alias = "company-name", value_name = "NAME")]
+        company: Option<String>,
+        /// Job title
+        #[arg(long, alias = "title", value_name = "TITLE")]
+        job_title: Option<String>,
+        /// Mobile phone number
+        #[arg(long, alias = "phone", value_name = "PHONE")]
+        mobile_phone: Option<String>,
+        /// Business phone number
+        #[arg(long, value_name = "PHONE")]
+        business_phone: Option<String>,
+        /// Personal notes about this contact
+        #[arg(long, value_name = "TEXT")]
+        notes: Option<String>,
+        /// Confirm: actually create the contact (without it nothing is saved)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+        yes: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Modify an existing Outlook contact by ID (requires --yes)
+    #[command(
+        name = "contact-update",
+        after_help = "Examples:
+  outlook-web-cli contact-update --account adga --id AAMkAGExample --email neill@covernode.io --yes
+  outlook-web-cli contact-update --account adga --id AAMkAGExample --company CoverNode --job-title Engineering --yes
+
+Get the contact --id from `outlook-web-cli contacts`. Only specified fields are updated.
+Nothing is changed without --yes."
+    )]
+    ContactUpdate {
+        /// Account owning the contact (required when more than one account is configured)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Contact id from `outlook-web-cli contacts` (required)
+        #[arg(long, alias = "contact-id", value_name = "CONTACT_ID")]
+        id: Option<String>,
+        /// Replace email address (or comma-separated addresses)
+        #[arg(long, alias = "emails", alias = "address", value_name = "ADDRESS")]
+        email: Option<String>,
+        /// Contact first / given name
+        #[arg(long, alias = "given-name", value_name = "NAME")]
+        first_name: Option<String>,
+        /// Contact last / family name
+        #[arg(long, alias = "surname", value_name = "NAME")]
+        last_name: Option<String>,
+        /// Display name
+        #[arg(long, alias = "name", value_name = "NAME")]
+        display_name: Option<String>,
+        /// Company / organization name
+        #[arg(long, alias = "company-name", value_name = "NAME")]
+        company: Option<String>,
+        /// Job title
+        #[arg(long, alias = "title", value_name = "TITLE")]
+        job_title: Option<String>,
+        /// Mobile phone number
+        #[arg(long, alias = "phone", value_name = "PHONE")]
+        mobile_phone: Option<String>,
+        /// Business phone number
+        #[arg(long, value_name = "PHONE")]
+        business_phone: Option<String>,
+        /// Personal notes about this contact
+        #[arg(long, value_name = "TEXT")]
+        notes: Option<String>,
+        /// Confirm: actually save the updated contact (without it nothing is changed)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+        yes: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// EMERGENCY / SPECIAL USE ONLY: permanently delete an Outlook contact (requires --emergency and --yes)
+    #[command(
+        name = "contact-delete",
+        after_help = "Examples:
+  outlook-web-cli contact-delete --account adga --id AAMkAGExample --emergency --yes
+
+WARNING: EMERGENCY / SPECIAL USE ONLY. Verify that permanently deleting this contact is
+truly needed before using this command. Requires BOTH --emergency and --yes."
+    )]
+    ContactDelete {
+        /// Account owning the contact (required when more than one account is configured)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Contact id from `outlook-web-cli contacts` (required)
+        #[arg(long, alias = "contact-id", value_name = "CONTACT_ID")]
+        id: Option<String>,
+        /// EMERGENCY / SPECIAL USE ONLY: acknowledge that permanently deleting this contact is truly needed (required)
+        #[arg(
+            long,
+            alias = "special-use-only",
+            num_args = 0..=1,
+            default_missing_value = "true",
+            value_name = "BOOL"
+        )]
+        emergency: Option<String>,
+        /// Confirm: actually delete the contact (requires --emergency as well)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+        yes: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1003,7 +1155,7 @@ mod tests {
         }
         let mut count = 0;
         walk(&Cli::command(), "outlook-web-cli", &mut count);
-        assert_eq!(count, 20, "command count changed: update the help too");
+        assert_eq!(count, 24, "command count changed: update the help too");
     }
 
     #[test]

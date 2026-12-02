@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod cdp;
 pub mod commands;
+pub mod contacts;
 pub mod ctx;
 pub mod drafts;
 pub mod freebusy;
