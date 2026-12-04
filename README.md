@@ -88,13 +88,18 @@ rm ~/Downloads/cookies.json
 
 Only the `login.microsoftonline.com` cookies are kept.
 
-### Check and renew
+### Check, renew, and move between machines
 
 ```bash
 outlook-web-cli auth status          # per account: token minutes left, refresh-token hours left, cookie expiry
 outlook-web-cli auth refresh --all   # mint fresh tokens now; --rotate also renews the sign-in cookies
+outlook-web-cli auth export --output outlook-sessions.json   # portable 0600 bundle for another VM
+outlook-web-cli auth import --file outlook-sessions.json     # import and verify on the target VM
+outlook-web-cli auth export | ssh other-vm 'outlook-web-cli auth import --file -'
 outlook-web-cli auth logout --account work
 ```
+
+`auth export` defaults to every saved account (add `--account NAME` for one); `auth import` accepts either the multi-account bundle or a single `sessions/<name>.json` file (add `--no-verify` to skip the Microsoft token check). Delete any temporary transfer file after importing: it contains live tokens and cookies.
 
 For servers and virtual machines, see [Keeping a session alive](docs/SESSION_REFRESH.md).
 

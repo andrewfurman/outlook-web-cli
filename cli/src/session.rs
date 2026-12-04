@@ -16,7 +16,7 @@
 //! account has a Chrome DevTools port, a dead session is re-imported from that Chrome.
 //! Token and cookie values are never logged or returned by status calls.
 
-use crate::accounts::{get_account, list_accounts, NAME_RE};
+use crate::accounts::{get_account, list_accounts, DEFAULT_MAILBOX_URL, NAME_RE};
 use crate::cdp::{connect_cdp, find_outlook_tab};
 use crate::ctx::{now_iso, now_ms, now_sec_f, Ctx};
 use crate::js::{self, num, set_opt, Body};
@@ -987,4 +987,184 @@ pub fn refresh_accounts(ctx: &Ctx, accounts: Option<Vec<String>>, rotate: bool) 
     }
     let all_ok = !results.is_empty() && results.iter().all(|r| r.get("ok") == Some(&json!(true)));
     Ok(json!({ "ok": all_ok, "status": "ok", "accounts": results }))
+}
+
+pub const SESSION_BUNDLE_FORMAT: &str = "outlook-web-cli-session-bundle";
+
+fn session_has_credentials(sess: &Body) -> bool {
+    let has_cookies = sess
+        .get("cookies")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    let has_rt = sess.get("refresh_token").is_some_and(js::truthy);
+    let has_at = sess
+        .get("access_token")
+        .and_then(|a| a.get("token"))
+        .is_some_and(js::truthy);
+    has_cookies || has_rt || has_at
+}
+
+/// Exports one or all saved account sessions as a portable JSON bundle for moving
+/// between machines. Contains live tokens and cookies; never log this output.
+pub fn export_sessions(ctx: &Ctx, account: Option<&str>) -> Result<Value> {
+    let names: Vec<String> = match account {
+        Some(name) => {
+            if !NAME_RE.is_match(name) {
+                bail!("Invalid account name '{name}'.");
+            }
+            if load_session(ctx, name).is_none() {
+                bail!("No saved session for account '{name}'.");
+            }
+            vec![name.to_string()]
+        }
+        None => {
+            let saved: Vec<String> = list_accounts(ctx)
+                .into_iter()
+                .map(|a| a.name)
+                .filter(|n| load_session(ctx, n).is_some())
+                .collect();
+            if saved.is_empty() {
+                bail!("No saved sessions to export.");
+            }
+            saved
+        }
+    };
+
+    let mut accounts = Vec::new();
+    for name in names {
+        let Some(sess) = load_session(ctx, &name) else {
+            continue;
+        };
+        let mut cfg = Map::new();
+        if let Some(acct) = get_account(ctx, &name) {
+            if !acct.username.is_empty() {
+                cfg.insert("username".into(), json!(acct.username));
+            }
+            if !acct.aliases.is_empty() {
+                cfg.insert("aliases".into(), json!(acct.aliases));
+            }
+            if !acct.main_url.is_empty() && acct.main_url != DEFAULT_MAILBOX_URL {
+                cfg.insert("mailbox_url".into(), json!(acct.main_url));
+            }
+            if !acct.email_domain.is_empty() {
+                cfg.insert("email_domain".into(), json!(acct.email_domain));
+            }
+            if !acct.access.is_empty() && acct.access != "read + drafts" {
+                cfg.insert("access".into(), json!(acct.access));
+            }
+        }
+        if !cfg.contains_key("username") {
+            if let Some(u) = sess.get("username").and_then(Value::as_str) {
+                if !u.is_empty() {
+                    cfg.insert("username".into(), json!(u));
+                }
+            }
+        }
+        accounts.push(json!({
+            "name": name,
+            "config": Value::Object(cfg),
+            "session": Value::Object(sess),
+        }));
+    }
+
+    Ok(json!({
+        "format": SESSION_BUNDLE_FORMAT,
+        "version": 1,
+        "exported_at": now_iso(),
+        "accounts": accounts,
+    }))
+}
+
+pub struct ImportedAccount {
+    pub name: String,
+    pub config: Map<String, Value>,
+    pub session: Body,
+}
+
+/// Parses an exported session bundle (or a single saved session JSON) into
+/// `ImportedAccount` entries ready to save.
+pub fn parse_import_bundle(
+    raw: &str,
+    account_filter: Option<&str>,
+) -> Result<Vec<ImportedAccount>> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|e| {
+        anyhow::anyhow!("Input is not valid JSON (expected output from `auth export`): {e}")
+    })?;
+    let Some(obj) = parsed.as_object() else {
+        bail!("Expected a JSON object from `auth export`.");
+    };
+
+    let is_bundle = obj.get("format").and_then(Value::as_str) == Some(SESSION_BUNDLE_FORMAT)
+        || obj.get("accounts").is_some_and(Value::is_array);
+
+    if is_bundle {
+        let Some(entries) = obj.get("accounts").and_then(Value::as_array) else {
+            bail!("Session bundle is missing an `accounts` array.");
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let Some(eobj) = entry.as_object() else {
+                bail!("Each entry in `accounts` must be a JSON object.");
+            };
+            let name = js::str_or_empty(eobj.get("name")).trim().to_lowercase();
+            if !NAME_RE.is_match(&name) {
+                bail!("Invalid account name '{name}' in session bundle.");
+            }
+            if let Some(filter) = account_filter {
+                if name != filter {
+                    continue;
+                }
+            }
+            let Some(sess) = eobj.get("session").and_then(Value::as_object) else {
+                bail!("Account '{name}' in session bundle is missing a `session` object.");
+            };
+            if !session_has_credentials(sess) {
+                bail!(
+                    "Account '{name}' in session bundle has no cookies, refresh_token, or access_token."
+                );
+            }
+            let cfg = eobj
+                .get("config")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            out.push(ImportedAccount {
+                name,
+                config: cfg,
+                session: sess.clone(),
+            });
+        }
+        if out.is_empty() {
+            if let Some(filter) = account_filter {
+                bail!("Account '{filter}' not found in session bundle.");
+            }
+            bail!("Session bundle contains no accounts.");
+        }
+        return Ok(out);
+    }
+
+    // Raw single-account session file (e.g. sessions/work.json).
+    let name = match account_filter {
+        Some(a) => a.trim().to_lowercase(),
+        None => js::str_or_empty(obj.get("account")).trim().to_lowercase(),
+    };
+    if !NAME_RE.is_match(&name) {
+        bail!(
+            "Single-session import requires --account NAME (or an \"account\" field in the JSON)."
+        );
+    }
+    if !session_has_credentials(obj) {
+        bail!("Session JSON for '{name}' has no cookies, refresh_token, or access_token.");
+    }
+    let mut cfg = Map::new();
+    if let Some(u) = obj.get("username").and_then(Value::as_str) {
+        if !u.is_empty() {
+            cfg.insert("username".into(), json!(u));
+        }
+    }
+    Ok(vec![ImportedAccount {
+        name,
+        config: cfg,
+        session: obj.clone(),
+    }])
 }

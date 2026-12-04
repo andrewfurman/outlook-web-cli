@@ -445,3 +445,136 @@ fn draft_new_attach_flag_repeats_via_cli() {
     assert_eq!(v["attachments"][0]["name"], json!("one.pdf"));
     assert_eq!(v["attachments"][1]["name"], json!("two.txt"));
 }
+
+#[test]
+fn auth_export_and_import_roundtrip() {
+    let src = two_accounts();
+    // Seed saved sessions for both accounts on source machine.
+    let sessions_dir = src.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::write(
+        sessions_dir.join("contoso.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "account": "contoso",
+            "username": "jane@contoso.com",
+            "tenant_id": "tenant-c",
+            "refresh_token": "RT_SECRET_CONTOSO",
+            "cookies": [
+                { "name": "ESTSAUTHPERSISTENT", "value": "COOKIE_CONTOSO", "domain": ".login.microsoftonline.com", "path": "/", "expires": 4102444800i64 }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        sessions_dir.join("fabrikam.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "account": "fabrikam",
+            "username": "jane@fabrikam.com",
+            "tenant_id": "tenant-f",
+            "refresh_token": "RT_SECRET_FABRIKAM",
+            "cookies": [
+                { "name": "ESTSAUTHPERSISTENT", "value": "COOKIE_FABRIKAM", "domain": ".login.microsoftonline.com", "path": "/", "expires": 4102444800i64 }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 1. Export all accounts to a private file with --output; stdout must NOT contain secrets.
+    let bundle_path = src.path().join("exported.json");
+    let exp_file_out = cli(&src)
+        .args(["auth", "export", "--output", bundle_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(exp_file_out.status.success());
+    let exp_meta = json_out(&exp_file_out);
+    assert_eq!(exp_meta["ok"], json!(true));
+    assert_eq!(exp_meta["count"], json!(2));
+    assert!(!exp_meta.to_string().contains("RT_SECRET"));
+    assert!(!exp_meta.to_string().contains("COOKIE_"));
+    let stderr_str = String::from_utf8_lossy(&exp_file_out.stderr);
+    assert!(stderr_str.contains("Warning:"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&bundle_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 2. Import all accounts on a clean target machine with --no-verify; stdout must NOT contain secrets.
+    let dst = tempfile::tempdir().unwrap();
+    let imp_out = cli(&dst)
+        .args([
+            "auth",
+            "import",
+            "--file",
+            bundle_path.to_str().unwrap(),
+            "--no-verify",
+        ])
+        .output()
+        .unwrap();
+    assert!(imp_out.status.success());
+    let imp_v = json_out(&imp_out);
+    assert_eq!(imp_v["ok"], json!(true));
+    assert_eq!(imp_v["imported"], json!(2));
+    assert!(!imp_v.to_string().contains("RT_SECRET"));
+    assert!(!imp_v.to_string().contains("COOKIE_"));
+
+    // Verify status and aliases/username survived on target, without copying source cdp_port.
+    let status = json_out(&cli(&dst).args(["auth", "status"]).output().unwrap());
+    assert_eq!(status["accounts"].as_array().unwrap().len(), 2);
+    assert_eq!(status["accounts"][0]["saved"], json!(true));
+    assert_eq!(status["accounts"][0]["sign_in_cookie"], json!(true));
+    assert_eq!(status["accounts"][0]["cdp_port"], Value::Null);
+
+    // 3. Export single account to stdout and pipe to stdin (`--file -`) on another clean target.
+    let exp_stdout = cli(&src)
+        .args(["auth", "export", "--account", "contoso"])
+        .output()
+        .unwrap();
+    assert!(exp_stdout.status.success());
+    let dst2 = tempfile::tempdir().unwrap();
+    let imp_stdin = cli(&dst2)
+        .args(["auth", "import", "--file", "-", "--no-verify"])
+        .write_stdin(exp_stdout.stdout)
+        .output()
+        .unwrap();
+    assert!(imp_stdin.status.success());
+    let imp2_v = json_out(&imp_stdin);
+    assert_eq!(imp2_v["imported"], json!(1));
+    assert_eq!(imp2_v["accounts"][0]["account"], json!("contoso"));
+
+    // 4. Import a raw single-account session file directly.
+    let dst3 = tempfile::tempdir().unwrap();
+    let imp_raw = cli(&dst3)
+        .args([
+            "auth",
+            "import",
+            "--file",
+            sessions_dir.join("fabrikam.json").to_str().unwrap(),
+            "--no-verify",
+        ])
+        .output()
+        .unwrap();
+    assert!(imp_raw.status.success());
+    let imp3_v = json_out(&imp_raw);
+    assert_eq!(imp3_v["imported"], json!(1));
+    assert_eq!(imp3_v["accounts"][0]["account"], json!("fabrikam"));
+
+    // 5. Importing invalid JSON fails cleanly.
+    let bad = cli(&dst3)
+        .args(["auth", "import", "--file", "-", "--no-verify"])
+        .write_stdin("not json")
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(json_out(&bad)["ok"], json!(false));
+}
