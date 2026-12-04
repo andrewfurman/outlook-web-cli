@@ -5,8 +5,8 @@ use outlook_web_cli::accounts::{get_account, list_accounts, resolve_alias_str, N
 use outlook_web_cli::commands;
 use outlook_web_cli::js::{self, Body};
 use outlook_web_cli::session::{
-    self, delete_session, import_cookies, import_from_chrome, refresh_accounts, refresh_session,
-    session_status,
+    self, delete_session, export_sessions, import_cookies, import_from_chrome, parse_import_bundle,
+    refresh_accounts, refresh_session, save_session, session_status,
 };
 use outlook_web_cli::Ctx;
 use serde_json::{json, Map, Value};
@@ -27,6 +27,8 @@ COMMANDS
   auth cookies        Import login.microsoftonline.com cookies exported from a browser
   auth status         Token and cookie lifetimes per account (no secrets)
   auth refresh        Mint fresh tokens; --rotate also renews the sign-in cookies
+  auth export         Print or save a portable session bundle to move between machines
+  auth import         Import a portable session bundle created by `auth export`
   auth logout         Remove an account's saved session
   accounts            Configured accounts and whether a session is saved
   status              Whether each account can get a token, and from where
@@ -814,6 +816,41 @@ sign you out of Outlook web in the browser.")]
         #[arg(long, value_name = "ACCOUNT")]
         account: Option<String>,
     },
+    /// Export saved session(s) as portable JSON to move to another machine
+    #[command(after_help = "Examples:
+  outlook-web-cli auth export --output outlook-sessions.json
+  outlook-web-cli auth export --account work > work-session.json
+  outlook-web-cli auth export | ssh other-vm 'outlook-web-cli auth import --file -'
+
+The output contains live Outlook tokens and cookies. Store it privately (mode 0600)
+and delete the transfer file after importing.")]
+    Export {
+        /// Export only this account (default: every saved account)
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Write the bundle to a private 0600 file instead of stdout
+        #[arg(long, value_name = "PATH")]
+        output: Option<String>,
+    },
+    /// Import a session bundle created by `auth export` (or a single session JSON)
+    #[command(after_help = "Examples:
+  outlook-web-cli auth import --file outlook-sessions.json
+  outlook-web-cli auth import --file outlook-sessions.json --account work
+  cat outlook-sessions.json | outlook-web-cli auth import --file -
+  outlook-web-cli auth import --file work.json --account work --no-verify
+
+Saves each session with mode 0600 and verifies it with Microsoft unless --no-verify is set.")]
+    Import {
+        /// Session bundle JSON from `auth export` (or a single session JSON); `-` reads stdin (required)
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
+        /// Import only this account from a bundle, or target name for a single session file
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+        /// Save imported session(s) without calling Microsoft to verify or refresh tokens
+        #[arg(long)]
+        no_verify: bool,
+    },
 }
 
 fn out(result: &Value) {
@@ -1019,6 +1056,105 @@ fn auth(ctx: &Ctx, cmd: AuthCommand) -> Result<Value> {
             let name = account_name(ctx, account.as_deref(), true)?;
             Ok(json!({ "ok": true, "account": name, "removed": delete_session(ctx, &name) }))
         }
+        AuthCommand::Export { account, output } => {
+            let name = match account.as_deref().filter(|a| !a.is_empty()) {
+                Some(a) => Some(account_name(ctx, Some(a), true)?),
+                None => None,
+            };
+            let bundle = export_sessions(ctx, name.as_deref())?;
+            eprintln!("Warning: exported session contains live Outlook tokens and cookies; store privately and delete after import.");
+            if let Some(path_str) = output.filter(|p| !p.is_empty()) {
+                let path = std::path::Path::new(&path_str);
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        session::create_private_dir(parent)?;
+                    }
+                }
+                session::write_private(
+                    path,
+                    format!("{}\n", serde_json::to_string_pretty(&bundle)?).as_bytes(),
+                )?;
+                let names: Vec<String> = bundle["accounts"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|a| a.get("name").and_then(Value::as_str).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(json!({
+                    "ok": true,
+                    "output": path_str,
+                    "count": names.len(),
+                    "accounts": names,
+                }))
+            } else {
+                Ok(bundle)
+            }
+        }
+        AuthCommand::Import {
+            file,
+            account,
+            no_verify,
+        } => {
+            let Some(file) = file.filter(|f| !f.is_empty()) else {
+                bail!("--file PATH (or - for stdin) is required.");
+            };
+            let text = if file == "-" {
+                let mut s = String::new();
+                std::io::stdin().read_to_string(&mut s)?;
+                s
+            } else {
+                std::fs::read_to_string(&file).with_context(|| format!("Can't read {file}"))?
+            };
+            let filter = match account.as_deref().filter(|a| !a.is_empty()) {
+                Some(a) => Some(account_name(ctx, Some(a), true)?),
+                None => None,
+            };
+            let entries = parse_import_bundle(&text, filter.as_deref())?;
+            let mut results = Vec::new();
+            for entry in entries {
+                let name = entry.name;
+                let cfg = entry.config;
+                save_session(ctx, &name, &entry.session)?;
+                let mut fields: Vec<(&str, Value)> = Vec::new();
+                for key in [
+                    "username",
+                    "aliases",
+                    "mailbox_url",
+                    "email_domain",
+                    "access",
+                ] {
+                    if let Some(v) = cfg.get(key) {
+                        if js::truthy(v) {
+                            fields.push((key, v.clone()));
+                        }
+                    }
+                }
+                if !fields.is_empty() {
+                    remember_account(ctx, &name, &fields)?;
+                }
+                if no_verify {
+                    let mut o = session_status(ctx, &name)
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    o.insert("ok".into(), json!(true));
+                    o.insert("verified".into(), json!("skipped (--no-verify)"));
+                    results.push(Value::Object(o));
+                } else {
+                    let check = refresh_session(ctx, &name, None, false)?;
+                    results.push(verified(ctx, &name, &check));
+                }
+            }
+            let all_ok =
+                !results.is_empty() && results.iter().all(|r| r.get("ok") == Some(&json!(true)));
+            Ok(json!({
+                "ok": all_ok,
+                "imported": results.len(),
+                "accounts": results,
+            }))
+        }
     }
 }
 
@@ -1155,7 +1291,7 @@ mod tests {
         }
         let mut count = 0;
         walk(&Cli::command(), "outlook-web-cli", &mut count);
-        assert_eq!(count, 24, "command count changed: update the help too");
+        assert_eq!(count, 26, "command count changed: update the help too");
     }
 
     #[test]
