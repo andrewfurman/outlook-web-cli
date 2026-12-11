@@ -157,6 +157,8 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
             let reply_all = n(&["reply_all", "replyAll"]);
             let add_to = o(&["add_to", "addTo"]);
             let add_cc = o(&["add_cc", "addCc"]);
+            let remove_to = o(&["remove_to", "removeTo"]);
+            let remove_cc = o(&["remove_cc", "removeCc"]);
             drafts::outlook_draft_reply(
                 ctx,
                 ReplyArgs {
@@ -167,6 +169,8 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     reply_all: reply_all.as_ref(),
                     add_to: add_to.as_ref(),
                     add_cc: add_cc.as_ref(),
+                    remove_to: remove_to.as_ref(),
+                    remove_cc: remove_cc.as_ref(),
                     inline_images: images.as_ref(),
                     attachments: files.as_ref(),
                     confirmed,

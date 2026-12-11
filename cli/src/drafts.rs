@@ -3,7 +3,9 @@
 //! create, update or discard drafts. There is deliberately no send path: every write
 //! goes through `rest_write`, which refuses any `/send` path.
 
-use crate::accounts::{get_account, resolve_account_alias, Account};
+use crate::accounts::{
+    get_account, load_recipient_rewrites, resolve_account_alias, Account,
+};
 use crate::ctx::Ctx;
 use crate::js::{self, normalize_string};
 use crate::outlook::{
@@ -682,6 +684,41 @@ fn draft_saved_label(base: &str, inline_count: usize, file_count: usize) -> Stri
     }
 }
 
+fn apply_recipient_rewrites(
+    list: Vec<Value>,
+    rewrites: &std::collections::HashMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> (Vec<Value>, bool) {
+    if rewrites.is_empty() {
+        return (list, false);
+    }
+    let mut changed = false;
+    let out = list
+        .into_iter()
+        .map(|mut r| {
+            let addr = js::get_str(&r, &["EmailAddress", "Address"]);
+            let key = addr.trim().to_lowercase();
+            if let Some(target) = rewrites.get(&key) {
+                if let Some(ea) = r.get_mut("EmailAddress").and_then(Value::as_object_mut) {
+                    ea.insert("Address".into(), json!(target));
+                    changed = true;
+                    warnings.push(format!("Rewrote recipient {addr} -> {target}."));
+                }
+            }
+            r
+        })
+        .collect();
+    (out, changed)
+}
+
+fn parse_address_set(value: Option<&Value>) -> HashSet<String> {
+    parse_recipients(value)
+        .into_iter()
+        .map(|r| js::get_str(&r, &["EmailAddress", "Address"]).to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub struct ReplyArgs<'a> {
     pub account: Option<&'a Value>,
     pub id: Option<&'a Value>,
@@ -690,6 +727,8 @@ pub struct ReplyArgs<'a> {
     pub reply_all: Option<&'a Value>,
     pub add_to: Option<&'a Value>,
     pub add_cc: Option<&'a Value>,
+    pub remove_to: Option<&'a Value>,
+    pub remove_cc: Option<&'a Value>,
     pub inline_images: Option<&'a Value>,
     pub attachments: Option<&'a Value>,
     pub confirmed: bool,
@@ -736,36 +775,54 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
         return Ok(upstream_error(&target, &created, "reply_draft_failed"));
     }
     let draft = created.body.clone().unwrap_or_else(|| json!({}));
-    let (merged, warnings) = prepend_to_body(draft.get("Body").unwrap_or(&json!({})), &content);
-    // Optional extra recipients (e.g. the rest of the team on a reply-all); anyone
-    // already on the draft is kept once.
+    let (merged, mut warnings) =
+        prepend_to_body(draft.get("Body").unwrap_or(&json!({})), &content);
+    // Optional extra/removed recipients and config-driven recipient rewrites;
+    // anyone already on the draft is kept once.
     let mut patch = Map::new();
     patch.insert("Body".into(), merged);
+    let rewrites = load_recipient_rewrites(ctx, &target.name);
     let extra_to = parse_recipients(a.add_to);
     let extra_cc = parse_recipients(a.add_cc);
-    if !extra_to.is_empty() || !extra_cc.is_empty() {
+    let drop_to = parse_address_set(a.remove_to);
+    let drop_cc = parse_address_set(a.remove_cc);
+    let existing = |k: &str| {
+        draft
+            .get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut to = existing("ToRecipients");
+    to.extend(extra_to.clone());
+    let mut cc = existing("CcRecipients");
+    cc.extend(extra_cc.clone());
+    let (to, to_rewritten) = apply_recipient_rewrites(to, &rewrites, &mut warnings);
+    let (cc, cc_rewritten) = apply_recipient_rewrites(cc, &rewrites, &mut warnings);
+    if !extra_to.is_empty()
+        || !extra_cc.is_empty()
+        || !drop_to.is_empty()
+        || !drop_cc.is_empty()
+        || to_rewritten
+        || cc_rewritten
+    {
         let mut seen = HashSet::new();
-        let mut keep = |list: Vec<Value>| -> Vec<Value> {
-            list.into_iter()
-                .filter(|r| {
-                    let key = js::get_str(r, &["EmailAddress", "Address"]).to_lowercase();
-                    !key.is_empty() && seen.insert(key)
-                })
-                .collect()
-        };
-        let existing = |k: &str| {
-            draft
-                .get(k)
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let mut to = existing("ToRecipients");
-        to.extend(extra_to);
-        let mut cc = existing("CcRecipients");
-        cc.extend(extra_cc);
-        patch.insert("ToRecipients".into(), Value::Array(keep(to)));
-        patch.insert("CcRecipients".into(), Value::Array(keep(cc)));
+        let to_filtered: Vec<Value> = to
+            .into_iter()
+            .filter(|r| {
+                let key = js::get_str(r, &["EmailAddress", "Address"]).to_lowercase();
+                !key.is_empty() && !drop_to.contains(&key) && seen.insert(key)
+            })
+            .collect();
+        let cc_filtered: Vec<Value> = cc
+            .into_iter()
+            .filter(|r| {
+                let key = js::get_str(r, &["EmailAddress", "Address"]).to_lowercase();
+                !key.is_empty() && !drop_cc.contains(&key) && seen.insert(key)
+            })
+            .collect();
+        patch.insert("ToRecipients".into(), Value::Array(to_filtered));
+        patch.insert("CcRecipients".into(), Value::Array(cc_filtered));
     }
     let draft_id = js::str_or_empty(draft.get("Id"));
     let draft_id = if draft_id.is_empty() {
@@ -853,23 +910,26 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
     let Some(content) = draft_content(a.body, a.body_html) else {
         return Ok(missing_field("body", "Draft text is required."));
     };
-    let (sanitized_html, warnings) = sanitize_draft_html(&js::get_str(&content, &["Content"]));
+    let (sanitized_html, mut warnings) = sanitize_draft_html(&js::get_str(&content, &["Content"]));
     let content = json!({
         "ContentType": "HTML",
         "Content": wrap_draft_body(&sanitized_html),
     });
-    let cc_raw = parse_recipients(a.cc);
-    let mut seen: HashSet<String> = to
-        .iter()
-        .map(|r| js::get_str(r, &["EmailAddress", "Address"]).to_lowercase())
+    let Some(target) = single_work_account(ctx, a.account) else {
+        return Ok(pick_one_account(ctx));
+    };
+    let rewrites = load_recipient_rewrites(ctx, &target.name);
+    let (to, _) = apply_recipient_rewrites(to, &rewrites, &mut warnings);
+    let (cc_raw, _) = apply_recipient_rewrites(parse_recipients(a.cc), &rewrites, &mut warnings);
+    let mut seen: HashSet<String> = HashSet::new();
+    let to: Vec<Value> = to
+        .into_iter()
+        .filter(|r| seen.insert(js::get_str(r, &["EmailAddress", "Address"]).to_lowercase()))
         .collect();
     let cc: Vec<Value> = cc_raw
         .into_iter()
         .filter(|r| seen.insert(js::get_str(r, &["EmailAddress", "Address"]).to_lowercase()))
         .collect();
-    let Some(target) = single_work_account(ctx, a.account) else {
-        return Ok(pick_one_account(ctx));
-    };
     if !a.confirmed {
         return Ok(confirmation_required(format!(
             "Confirm that Andrew wants to save a new draft in {} Outlook.",
@@ -1078,5 +1138,23 @@ mod tests {
         assert!(clean.contains("max-width:100%; height:auto;"));
         assert!(!clean.contains("2880"));
         assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn recipient_rewrites_map_old_addresses_and_emit_warnings() {
+        let mut rewrites = std::collections::HashMap::new();
+        rewrites.insert("neill@old.example".into(), "neill@new.example".into());
+        let list = vec![
+            json!({"EmailAddress": {"Address": "NEILL@OLD.EXAMPLE", "Name": "Neill"}}),
+            json!({"EmailAddress": {"Address": "keep@new.example"}}),
+        ];
+        let mut warnings = Vec::new();
+        let (updated, changed) = apply_recipient_rewrites(list, &rewrites, &mut warnings);
+        assert!(changed);
+        assert_eq!(updated[0]["EmailAddress"]["Address"], json!("neill@new.example"));
+        assert_eq!(updated[0]["EmailAddress"]["Name"], json!("Neill"));
+        assert_eq!(updated[1]["EmailAddress"]["Address"], json!("keep@new.example"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("neill@new.example"));
     }
 }

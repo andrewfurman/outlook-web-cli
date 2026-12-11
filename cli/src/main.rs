@@ -414,6 +414,12 @@ Repeat --attach PATH to attach local files (up to 3 MB each)."
         /// Extra Cc recipient(s), comma-separated
         #[arg(long, value_name = "ADDRESSES")]
         add_cc: Option<String>,
+        /// To recipient address(es) to drop from the reply, comma-separated
+        #[arg(long, value_name = "ADDRESSES")]
+        remove_to: Option<String>,
+        /// Cc recipient address(es) to drop from the reply, comma-separated
+        #[arg(long, value_name = "ADDRESSES")]
+        remove_cc: Option<String>,
         /// Local file to attach (repeat for multiple files; up to 3 MB each)
         #[arg(long, alias = "attachment", action = clap::ArgAction::Append, value_name = "PATH")]
         attach: Vec<String>,
