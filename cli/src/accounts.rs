@@ -76,13 +76,50 @@ pub fn normalize_account(raw: &Value) -> Option<Account> {
     })
 }
 
-fn read_config_file(ctx: &Ctx) -> Vec<Value> {
+fn read_config_root(ctx: &Ctx) -> Option<Value> {
     let path = ctx.config_dir().join("config.json");
     std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+}
+
+fn read_config_file(ctx: &Ctx) -> Vec<Value> {
+    read_config_root(ctx)
         .and_then(|v| v.get("accounts").and_then(Value::as_array).cloned())
         .unwrap_or_default()
+}
+
+/// Optional `recipient_rewrites` map from `$OUTLOOK_WEB_CONFIG_DIR/config.json`
+/// (top-level merged with any per-account override). Keys are lowercased email addresses.
+pub fn load_recipient_rewrites(
+    ctx: &Ctx,
+    account_name: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    let Some(root) = read_config_root(ctx) else {
+        return map;
+    };
+    let mut insert_from = |obj: &Value| {
+        if let Some(m) = obj.get("recipient_rewrites").and_then(Value::as_object) {
+            for (k, v) in m {
+                let from = k.trim().to_lowercase();
+                let to = js::string(v).trim().to_string();
+                if !from.is_empty() && to.contains('@') {
+                    map.insert(from, to);
+                }
+            }
+        }
+    };
+    insert_from(&root);
+    if let Some(accounts) = root.get("accounts").and_then(Value::as_array) {
+        for acc in accounts {
+            let name = js::str_or_empty(acc.get("name")).trim().to_lowercase();
+            if name == account_name.to_lowercase() {
+                insert_from(acc);
+            }
+        }
+    }
+    map
 }
 
 /// Accounts from config.json, then any saved session not named there.

@@ -137,7 +137,7 @@ fn drafts() {
         .unwrap()
         .to_string();
     assert!(
-        patched.starts_with("<html><head></head><body><div class=\"elementToProof\" style=\"font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45;\"><p>Thanks, Halie.</p><p>All 79 are linked &lt;now&gt;.</p></div><div id=\"appendonsend\"></div><br><hr>"),
+        patched.starts_with("<html><head></head><body><div class=\"elementToProof\" style=\"font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45; max-width:100%; overflow-wrap:anywhere; word-break:break-word;\"><p>Thanks, Halie.</p><p>All 79 are linked &lt;now&gt;.</p></div><div id=\"appendonsend\"></div><br><hr>"),
         "{patched}"
     );
     assert!(
@@ -145,20 +145,28 @@ fn drafts() {
         "quoted original is kept"
     );
 
-    // 4. Reply all uses createreplyall; HTML bodies go in as-is.
+    // 4. Reply all uses createreplyall; HTML bodies go in wrapped for mobile fit.
     server.clear();
     let all = r(
         "draft-reply",
-        json!({ "account": "fabrikam", "id": "MSG_2", "reply_all": true, "body_html": "<p><b>Done.</b></p>" }),
+        json!({ "account": "fabrikam", "id": "MSG_2", "reply_all": true, "body_html": "<p><b>Done.</b></p><img src=\"https://example.com/wide.png\" style=\"max-width: 720px; width: 100%; height: auto;\" />" }),
         true,
     );
     assert_eq!(all["ok"], json!(true));
     let reqs = server.requests();
     assert!(reqs[0].path.ends_with("/me/messages/MSG_2/createreplyall"));
-    assert!(reqs[1].json()["Body"]["Content"]
+    let all_body = reqs[1].json()["Body"]["Content"]
         .as_str()
         .unwrap()
-        .contains("<div class=\"elementToProof\" style=\"font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45;\"><p><b>Done.</b></p></div><div id=\"appendonsend\"></div><br>"));
+        .to_string();
+    assert!(
+        all_body.contains("<div class=\"elementToProof\" style=\"font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45; max-width:100%; overflow-wrap:anywhere; word-break:break-word;\"><p><b>Done.</b></p>"),
+        "{all_body}"
+    );
+    assert!(
+        all_body.contains("max-width:100%; height:auto;") && !all_body.contains("max-width: 720px"),
+        "oversized CSS max-width in reply image should be normalized for mobile: {all_body}"
+    );
 
     // 6. New message: saved to Drafts with parsed recipients.
     server.clear();
