@@ -40,6 +40,19 @@ static WIDE_CSS_PX_RE: LazyLock<Regex> =
 static DIM_CSS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(?:max-width|min-width|width|height)\s*:[^;"]+;?"#).unwrap());
 
+static STYLE_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
+static DARK_TEXT_COLOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|;)\s*color\s*:\s*(?:#000(?:000)?|#111827|#1f2937|#333(?:333)?|black|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\))\s*;?"#).unwrap()
+});
+static WHITE_BG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|;)\s*background(?:-color)?\s*:\s*(?:#fff(?:fff)?|white|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))\s*;?"#).unwrap()
+});
+static EM_DASH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\u{2014}|&mdash;|&#8212;|&#x2014;").unwrap());
+static TWELVE_PM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b12:00\s*p\.?m\.?\b").unwrap());
+
 const REPLY_WRAPPER_STYLE: &str =
     "font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45; max-width:100%; overflow-wrap:anywhere; word-break:break-word;";
 
@@ -224,8 +237,60 @@ fn normalize_oversized_quoted_images(html: &str) -> String {
         .into_owned()
 }
 
+/// Normalizes draft HTML for Apple Mail Dark Mode and iPhone mobile-fit, and returns
+/// non-blocking lint warnings for common pitfalls (`<style>` blocks, hardcoded dark text
+/// or white backgrounds, em dashes, `12:00 PM`).
+fn sanitize_draft_html(html: &str) -> (String, Vec<String>) {
+    let mut warnings: Vec<String> = Vec::new();
+    let mut out = html.to_string();
+
+    if STYLE_BLOCK_RE.is_match(&out) {
+        out = STYLE_BLOCK_RE.replace_all(&out, "").into_owned();
+        warnings.push("Stripped <style> block (unsupported/stripped by Exchange and Apple Mail).".into());
+    }
+
+    let mut stripped_dark_mode_style = false;
+    out = STYLE_ATTR_RE
+        .replace_all(&out, |caps: &regex::Captures| {
+            let orig = &caps[1];
+            let no_dark = DARK_TEXT_COLOR_RE.replace_all(orig, "");
+            let no_bg = WHITE_BG_RE.replace_all(&no_dark, "");
+            let cleaned = no_bg.trim().trim_start_matches(';').trim().to_string();
+            if cleaned != orig.trim() {
+                stripped_dark_mode_style = true;
+            }
+            if cleaned.is_empty() {
+                String::new()
+            } else {
+                format!("style=\"{cleaned}\"")
+            }
+        })
+        .into_owned();
+    if stripped_dark_mode_style {
+        warnings.push(
+            "Stripped hardcoded dark text color / white background for Apple Mail Dark Mode compatibility."
+                .into(),
+        );
+    }
+
+    out = normalize_oversized_quoted_images(&out);
+
+    if EM_DASH_RE.is_match(&out) {
+        warnings.push("Draft contains an em dash (— / &mdash;); consider using commas, colons, or hyphens.".into());
+    }
+    if TWELVE_PM_RE.is_match(&out) {
+        warnings.push("Draft contains '12:00 PM'; consider writing 'noon' instead.".into());
+    }
+
+    (out, warnings)
+}
+
+fn wrap_draft_body(html: &str) -> String {
+    format!("<div class=\"elementToProof\" style=\"{REPLY_WRAPPER_STYLE}\">{html}</div>")
+}
+
 /// Puts the new text above the quoted original, where Outlook web's cursor starts.
-fn prepend_to_body(existing: &Value, content: &Value) -> Value {
+fn prepend_to_body(existing: &Value, content: &Value) -> (Value, Vec<String>) {
     let current = js::get_str(existing, &["Content"]);
     let new = js::get_str(content, &["Content"]);
     if js::get_str(existing, &["ContentType"]).to_lowercase() == "text" {
@@ -235,20 +300,29 @@ fn prepend_to_body(existing: &Value, content: &Value) -> Value {
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&amp;", "&");
-        return json!({ "ContentType": "Text", "Content": format!("{plain}\n\n{current}") });
+        let mut warnings = Vec::new();
+        if EM_DASH_RE.is_match(&plain) {
+            warnings.push("Draft contains an em dash (—); consider using commas, colons, or hyphens.".into());
+        }
+        return (
+            json!({ "ContentType": "Text", "Content": format!("{plain}\n\n{current}") }),
+            warnings,
+        );
     }
     let current = normalize_oversized_quoted_images(&current);
-    let new = normalize_oversized_quoted_images(&new);
+    let (new, warnings) = sanitize_draft_html(&new);
     let block = format!(
-        "<div class=\"elementToProof\" style=\"{REPLY_WRAPPER_STYLE}\">{new}</div><div id=\"appendonsend\"></div><br>"
+        "{}<div id=\"appendonsend\"></div><br>",
+        wrap_draft_body(&new)
     );
-    match BODY_TAG_RE.find(&current) {
+    let body = match BODY_TAG_RE.find(&current) {
         None => json!({ "ContentType": "HTML", "Content": format!("{block}{current}") }),
         Some(m) => json!({
             "ContentType": "HTML",
             "Content": format!("{}{block}{}", &current[..m.end()], &current[m.end()..]),
         }),
-    }
+    };
+    (body, warnings)
 }
 
 /// Addresses from "a@x.com, Name <b@x.com>; ..." or a list of strings or
@@ -662,7 +736,7 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
         return Ok(upstream_error(&target, &created, "reply_draft_failed"));
     }
     let draft = created.body.clone().unwrap_or_else(|| json!({}));
-    let merged = prepend_to_body(draft.get("Body").unwrap_or(&json!({})), &content);
+    let (merged, warnings) = prepend_to_body(draft.get("Body").unwrap_or(&json!({})), &content);
     // Optional extra recipients (e.g. the rest of the team on a reply-all); anyone
     // already on the draft is kept once.
     let mut patch = Map::new();
@@ -753,6 +827,9 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
     if !attached_files.is_empty() {
         out["attachments"] = Value::Array(attached_files);
     }
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
     Ok(out)
 }
 
@@ -776,6 +853,20 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
     let Some(content) = draft_content(a.body, a.body_html) else {
         return Ok(missing_field("body", "Draft text is required."));
     };
+    let (sanitized_html, warnings) = sanitize_draft_html(&js::get_str(&content, &["Content"]));
+    let content = json!({
+        "ContentType": "HTML",
+        "Content": wrap_draft_body(&sanitized_html),
+    });
+    let cc_raw = parse_recipients(a.cc);
+    let mut seen: HashSet<String> = to
+        .iter()
+        .map(|r| js::get_str(r, &["EmailAddress", "Address"]).to_lowercase())
+        .collect();
+    let cc: Vec<Value> = cc_raw
+        .into_iter()
+        .filter(|r| seen.insert(js::get_str(r, &["EmailAddress", "Address"]).to_lowercase()))
+        .collect();
     let Some(target) = single_work_account(ctx, a.account) else {
         return Ok(pick_one_account(ctx));
     };
@@ -802,7 +893,7 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
             "Subject": normalize_string(a.subject),
             "Body": content,
             "ToRecipients": to,
-            "CcRecipients": parse_recipients(a.cc),
+            "CcRecipients": cc,
         })),
     )?;
     if !created.ok {
@@ -852,6 +943,9 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
     );
     if !attached_files.is_empty() {
         out["attachments"] = Value::Array(attached_files);
+    }
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
     }
     Ok(out)
 }
@@ -959,7 +1053,8 @@ mod tests {
             "Content": "<html><body><img width=\"133\" height=\"113\" src=\"cid:logo\"><img border=\"0\" width=\"2880\" height=\"1801\" src=\"cid:shot\" style=\"width:30.0in; height:18.7583in\"></body></html>"
         });
         let content = json!({ "ContentType": "HTML", "Content": "<p>Hi Dia,</p>" });
-        let merged = prepend_to_body(&existing, &content);
+        let (merged, warnings) = prepend_to_body(&existing, &content);
+        assert!(warnings.is_empty());
         let html = merged["Content"].as_str().unwrap();
         assert!(html.contains("font-family:Aptos"));
         assert!(!html.contains("color:rgb(0,0,0)"));
@@ -970,5 +1065,18 @@ mod tests {
         assert!(!html.contains("2880"));
         assert!(!html.contains("30.0in"));
         assert!(html.contains("max-width:100%; height:auto;"));
+    }
+
+    #[test]
+    fn sanitize_strips_dark_mode_colors_and_style_blocks_and_warns_on_em_dash() {
+        let input = r#"<style>p { color: red; }</style><div style="color: #111827; background-color: #ffffff; font-size: 14px;"><p>Meeting at 12:00 PM — see screenshot</p><img src="https://example.com/a.png" width="2880" /></div>"#;
+        let (clean, warnings) = sanitize_draft_html(input);
+        assert!(!clean.contains("<style"));
+        assert!(!clean.contains("#111827"));
+        assert!(!clean.contains("#ffffff"));
+        assert!(clean.contains("font-size: 14px"));
+        assert!(clean.contains("max-width:100%; height:auto;"));
+        assert!(!clean.contains("2880"));
+        assert_eq!(warnings.len(), 4);
     }
 }

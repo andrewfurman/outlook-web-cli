@@ -188,7 +188,7 @@ A formatted email is too long and too full of quotes for one shell argument. Wri
   "to": "oscar@contoso.com,rebecca@contoso.com",
   "cc": "neill@contoso.com",
   "subject": "Claims priorities: weekly update (Thu 11/19)",
-  "body_html": "<div style=\"font-family:Calibri,Segoe UI,Arial,sans-serif;font-size:11pt;color:#111827;max-width:820px\"><p>Hi Oscar,</p>...</div>"
+  "body_html": "<div style=\"font-family:Calibri,Segoe UI,Arial,sans-serif;font-size:11pt;max-width:820px\"><p>Hi Oscar,</p>...</div>"
 }
 ```
 
