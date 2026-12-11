@@ -35,11 +35,13 @@ static STYLE_ATTR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\bstyle\s*=\s*"([^"]*)""#).unwrap());
 static WIDE_IN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bwidth\s*:\s*(\d+(?:\.\d+)?)in\b").unwrap());
+static WIDE_CSS_PX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:max-)?width\s*:\s*(\d+(?:\.\d+)?)px\b").unwrap());
 static DIM_CSS_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\b(?:width|height)\s*:[^;"]+;?"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"(?i)\b(?:max-width|min-width|width|height)\s*:[^;"]+;?"#).unwrap());
 
 const REPLY_WRAPPER_STYLE: &str =
-    "font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45;";
+    "font-family:Aptos,Calibri,Helvetica,Arial,sans-serif; font-size:11pt; line-height:1.45; max-width:100%; overflow-wrap:anywhere; word-break:break-word;";
 
 /// The only way this program writes to a mailbox. Refuses anything that would send.
 pub fn rest_write(
@@ -161,31 +163,48 @@ pub(crate) fn text_to_html(text: &str) -> String {
         .collect()
 }
 
-/// Shrinks oversized Word/Outlook desktop image widths (e.g. `width="2880"`, `width:30.0in`)
-/// in quoted HTML so replies do not force horizontal scrolling in Apple Mail on iPhone.
+/// Shrinks oversized Word/Outlook desktop image widths (e.g. `width="2880"`, `width:30.0in`,
+/// `max-width:720px`) and ensures images without an explicit small width get `max-width:100%; height:auto;`
+/// so replies do not force horizontal scrolling in Apple Mail on iPhone.
 fn normalize_oversized_quoted_images(html: &str) -> String {
     IMG_TAG_RE
         .replace_all(html, |caps: &regex::Captures| {
             let tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
-            let wide_px = WIDTH_ATTR_RE
+            let width_attr = WIDTH_ATTR_RE
                 .captures(tag)
                 .and_then(|c| c.get(1))
-                .and_then(|m| m.as_str().parse::<u32>().ok())
-                .is_some_and(|w| w > 680);
+                .and_then(|m| m.as_str().parse::<u32>().ok());
+            let wide_px = width_attr.is_some_and(|w| w > 640);
             let wide_in = WIDE_IN_RE
                 .captures(tag)
                 .and_then(|c| c.get(1))
                 .and_then(|m| m.as_str().parse::<f64>().ok())
                 .is_some_and(|w| w > 7.0);
-            if !wide_px && !wide_in {
+            let wide_css_px = WIDE_CSS_PX_RE
+                .captures(tag)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<f64>().ok())
+                .is_some_and(|w| w > 640.0);
+            let has_small_explicit_width = width_attr.is_some_and(|w| w <= 640) && !wide_in && !wide_css_px;
+            let has_responsive_max_width = tag.to_lowercase().contains("max-width:100%")
+                || tag.to_lowercase().contains("max-width: 100%");
+            if !wide_px && !wide_in && !wide_css_px && (has_small_explicit_width || has_responsive_max_width) {
                 return tag.to_string();
             }
-            let stripped = WIDTH_ATTR_RE.replace_all(tag, "");
-            let stripped = HEIGHT_ATTR_RE.replace_all(&stripped, "");
+            let stripped = if wide_px {
+                let s = WIDTH_ATTR_RE.replace_all(tag, "");
+                HEIGHT_ATTR_RE.replace_all(&s, "").into_owned()
+            } else {
+                tag.to_string()
+            };
             if STYLE_ATTR_RE.is_match(&stripped) {
                 STYLE_ATTR_RE
                     .replace(&stripped, |sc: &regex::Captures| {
-                        let cleaned = DIM_CSS_RE.replace_all(&sc[1], "");
+                        let cleaned = if wide_px || wide_in || wide_css_px {
+                            DIM_CSS_RE.replace_all(&sc[1], "").into_owned()
+                        } else {
+                            sc[1].to_string()
+                        };
                         let cleaned = cleaned.trim().trim_end_matches(';');
                         if cleaned.is_empty() {
                             "style=\"max-width:100%; height:auto;\"".to_string()
@@ -194,10 +213,12 @@ fn normalize_oversized_quoted_images(html: &str) -> String {
                         }
                     })
                     .into_owned()
+            } else if let Some(prefix) = stripped.strip_suffix("/>") {
+                format!("{prefix} style=\"max-width:100%; height:auto;\" />")
             } else if let Some(prefix) = stripped.strip_suffix('>') {
                 format!("{prefix} style=\"max-width:100%; height:auto;\">")
             } else {
-                stripped.into_owned()
+                stripped
             }
         })
         .into_owned()
@@ -217,6 +238,7 @@ fn prepend_to_body(existing: &Value, content: &Value) -> Value {
         return json!({ "ContentType": "Text", "Content": format!("{plain}\n\n{current}") });
     }
     let current = normalize_oversized_quoted_images(&current);
+    let new = normalize_oversized_quoted_images(&new);
     let block = format!(
         "<div class=\"elementToProof\" style=\"{REPLY_WRAPPER_STYLE}\">{new}</div><div id=\"appendonsend\"></div><br>"
     );
