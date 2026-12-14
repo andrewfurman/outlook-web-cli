@@ -578,3 +578,32 @@ fn auth_export_and_import_roundtrip() {
     assert_eq!(bad.status.code(), Some(1));
     assert_eq!(json_out(&bad)["ok"], json!(false));
 }
+
+#[test]
+fn draft_reply_to_and_cc_flags_print_add_recipient_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad_flag in ["--cc", "--to"] {
+        let out = cli(&dir)
+            .args([
+                "draft-reply",
+                "--account",
+                "work",
+                "--id",
+                "MSG_1",
+                bad_flag,
+                "jane@contoso.com",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{bad_flag} should fail");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--add-to / --add-cc"),
+            "expected --add-to / --add-cc hint for {bad_flag}, got: {stderr}"
+        );
+        assert!(
+            stderr.contains("quoted original"),
+            "expected quoted-original guidance for {bad_flag}, got: {stderr}"
+        );
+    }
+}

@@ -943,6 +943,13 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
     let Some(auth) = draft_token(ctx, &target) else {
         return Ok(no_draft_token(&target));
     };
+    let subject = normalize_string(a.subject);
+    if subject.trim_start().to_ascii_lowercase().starts_with("re:") {
+        warnings.push(
+            "Subject starts with 'Re:': draft-new starts an unthreaded message without quoting the original. Use 'draft-reply --id <MESSAGE_ID> --reply-all' (with --add-to / --add-cc to add recipients) to keep the reply threaded."
+                .into(),
+        );
+    }
     // POST /me/messages saves the message to Drafts without sending it.
     let created = rest_write(
         ctx,
@@ -950,7 +957,7 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
         "POST",
         "me/messages",
         Some(&json!({
-            "Subject": normalize_string(a.subject),
+            "Subject": subject,
             "Body": content,
             "ToRecipients": to,
             "CcRecipients": cc,
