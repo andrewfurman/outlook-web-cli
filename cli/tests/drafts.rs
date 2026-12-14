@@ -491,4 +491,43 @@ fn draft_file_attachments() {
         0,
         "no empty draft created for oversized file"
     );
+
+    // 5. draft-new with a "Re:" subject warns to use draft-reply so the reply stays threaded.
+    server.clear();
+    let re_draft = r(
+        "draft-new",
+        json!({
+            "account": "fabrikam",
+            "to": "oscar@example.com",
+            "subject": "RE: Quarterly Sync",
+            "body": "Thanks, following up."
+        }),
+        true,
+    );
+    assert_eq!(re_draft["status"], json!("draft_saved"), "{re_draft}");
+    let warns = re_draft["warnings"].as_array().expect("warnings array");
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("draft-reply --id")),
+        "expected draft-reply hint warning for Re: subject, got: {warns:?}"
+    );
+
+    // Normal subjects do not emit the Re: warning.
+    server.clear();
+    let normal = r(
+        "draft-new",
+        json!({
+            "account": "fabrikam",
+            "to": "oscar@example.com",
+            "subject": "Quarterly Sync",
+            "body": "Here is the agenda."
+        }),
+        true,
+    );
+    assert_eq!(normal["status"], json!("draft_saved"), "{normal}");
+    assert!(
+        normal.get("warnings").is_none(),
+        "unexpected warnings on normal subject: {normal}"
+    );
 }

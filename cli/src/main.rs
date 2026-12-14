@@ -390,6 +390,7 @@ Inline images need --json, e.g. --json '{\"inline_images\":[{\"url\":\"https://e
 
 The reply is saved in Drafts, never sent. Without --yes nothing is saved (the command only
 explains what it would do). --id and --body (or --body-html) are required.
+To adjust recipients without losing the quoted thread, use --add-to, --add-cc, --remove-to, or --remove-cc (not --to/--cc).
 Repeat --attach PATH to attach local files (up to 3 MB each)."
     )]
     DraftReply {
@@ -1239,8 +1240,36 @@ fn with_hint(mut result: Value, path: &str) -> Value {
     result
 }
 
+fn draft_reply_flag_hint(err: &clap::Error) -> Option<&'static str> {
+    if err.kind() != clap::error::ErrorKind::UnknownArgument {
+        return None;
+    }
+    let rendered = err.to_string();
+    let is_draft_reply = rendered.contains("draft-reply")
+        || std::env::args().nth(1).as_deref() == Some("draft-reply");
+    if !is_draft_reply {
+        return None;
+    }
+    if rendered.contains("'--to'") || rendered.contains("'--cc'") {
+        return Some(
+            "hint: draft-reply keeps the thread's existing recipients. Use --add-to / --add-cc (or --remove-to / --remove-cc) instead of --to / --cc rather than switching to draft-new, so your reply stays threaded above the quoted original.",
+        );
+    }
+    None
+}
+
 fn main() {
-    let matches = Cli::command().get_matches();
+    let matches = match Cli::command().try_get_matches() {
+        Ok(m) => m,
+        Err(e) => {
+            let hint = draft_reply_flag_hint(&e);
+            let _ = e.print();
+            if let Some(h) = hint {
+                eprintln!("\n{h}");
+            }
+            std::process::exit(e.exit_code());
+        }
+    };
     let path = command_path(&matches);
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(c) => c,
