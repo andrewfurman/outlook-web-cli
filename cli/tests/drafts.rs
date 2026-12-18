@@ -37,7 +37,14 @@ fn fake() -> Fake {
             return Reply::json(201, draft(json!({})));
         }
         if m == "PATCH" && p == "/api/v2.0/me/messages/DRAFT_1" {
-            return Reply::json(200, draft(json!({ "Body": req.json()["Body"] })));
+            let b = req.json();
+            let mut extra = json!({ "Body": b["Body"] });
+            for k in ["ToRecipients", "CcRecipients", "BccRecipients"] {
+                if let Some(v) = b.get(k) {
+                    extra[k] = v.clone();
+                }
+            }
+            return Reply::json(200, draft(extra));
         }
         if m == "GET"
             && (p == "/api/v2.0/me/messages/DRAFT_OLD" || p == "/api/v2.0/me/messages/MSG_SENT")
@@ -68,7 +75,15 @@ fn fake() -> Fake {
             let b = req.json();
             return Reply::json(
                 201,
-                json!({ "Id": "NEW_1", "Subject": b["Subject"], "IsDraft": true, "ToRecipients": b["ToRecipients"], "CcRecipients": b["CcRecipients"], "WebLink": "" }),
+                json!({
+                    "Id": "NEW_1",
+                    "Subject": b["Subject"],
+                    "IsDraft": true,
+                    "ToRecipients": b["ToRecipients"],
+                    "CcRecipients": b["CcRecipients"],
+                    "BccRecipients": b["BccRecipients"],
+                    "WebLink": ""
+                }),
             );
         }
         Reply::json(404, json!({ "error": { "message": "not found" } }))
@@ -529,5 +544,81 @@ fn draft_file_attachments() {
     assert!(
         normal.get("warnings").is_none(),
         "unexpected warnings on normal subject: {normal}"
+    );
+}
+
+#[test]
+fn draft_bcc_recipients() {
+    let server = fake();
+    let dir = two_accounts();
+    let token = jwt(json!({ "aud": "https://outlook.office.com", "scp": "Mail.ReadWrite" }));
+    let ctx = ctx(
+        &dir,
+        &[
+            ("OUTLOOK_TEST_TOKEN_FABRIKAM", &token),
+            ("OUTLOOK_REST_BASE_URL", &server.base),
+        ],
+    );
+    let r = |cmd: &str, b: Value, yes: bool| run(&ctx, cmd, &body(b), yes).unwrap();
+
+    // 1. draft-new with --bcc deduplicates against To and Cc and returns bcc in output.
+    let fresh = r(
+        "draft-new",
+        json!({
+            "account": "fabrikam",
+            "to": "oscar@example.com",
+            "cc": "halie@example.com",
+            "bcc": "halie@example.com, ops@example.com, Dev Lead <dev@example.com>",
+            "subject": "Vendor outreach",
+            "body": "Hi"
+        }),
+        true,
+    );
+    assert_eq!(fresh["status"], json!("draft_saved"), "{fresh}");
+    let posted = server.requests()[0].json();
+    assert_eq!(
+        posted["BccRecipients"],
+        json!([
+            { "EmailAddress": { "Address": "ops@example.com" } },
+            { "EmailAddress": { "Address": "dev@example.com", "Name": "Dev Lead" } },
+        ])
+    );
+    assert_eq!(
+        fresh["bcc"],
+        json!([
+            { "name": "", "address": "ops@example.com" },
+            { "name": "Dev Lead", "address": "dev@example.com" },
+        ])
+    );
+
+    // 2. draft-reply with --add-bcc and --remove-bcc patches BccRecipients and deduplicates.
+    server.clear();
+    let reply = r(
+        "draft-reply",
+        json!({
+            "account": "fabrikam",
+            "id": "MSG_1",
+            "reply_all": true,
+            "body": "Following up.",
+            "add_bcc": "oscar@example.com, neill@example.com, phil@example.com",
+            "remove_bcc": "phil@example.com"
+        }),
+        true,
+    );
+    assert_eq!(reply["status"], json!("draft_saved"), "{reply}");
+    let patch = server
+        .requests()
+        .into_iter()
+        .find(|q| q.method == "PATCH")
+        .unwrap()
+        .json();
+    // oscar@example.com is already in Cc, phil@example.com was dropped via remove_bcc.
+    assert_eq!(
+        patch["BccRecipients"],
+        json!([{ "EmailAddress": { "Address": "neill@example.com" } }])
+    );
+    assert_eq!(
+        reply["bcc"],
+        json!([{ "name": "", "address": "neill@example.com" }])
     );
 }
