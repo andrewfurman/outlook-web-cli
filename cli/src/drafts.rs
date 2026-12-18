@@ -3,9 +3,7 @@
 //! create, update or discard drafts. There is deliberately no send path: every write
 //! goes through `rest_write`, which refuses any `/send` path.
 
-use crate::accounts::{
-    get_account, load_recipient_rewrites, resolve_account_alias, Account,
-};
+use crate::accounts::{get_account, load_recipient_rewrites, resolve_account_alias, Account};
 use crate::ctx::Ctx;
 use crate::js::{self, normalize_string};
 use crate::outlook::{
@@ -39,8 +37,9 @@ static WIDE_IN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bwidth\s*:\s*(\d+(?:\.\d+)?)in\b").unwrap());
 static WIDE_CSS_PX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:max-)?width\s*:\s*(\d+(?:\.\d+)?)px\b").unwrap());
-static DIM_CSS_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\b(?:max-width|min-width|width|height)\s*:[^;"]+;?"#).unwrap());
+static DIM_CSS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:max-width|min-width|width|height)\s*:[^;"]+;?"#).unwrap()
+});
 
 static STYLE_BLOCK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
@@ -149,6 +148,7 @@ fn draft_result(target: &Account, msg: &Value, answer: &str) -> Value {
         "subject": js::get_str(msg, &["Subject"]),
         "to": recipients_out(msg.get("ToRecipients")),
         "cc": recipients_out(msg.get("CcRecipients")),
+        "bcc": recipients_out(msg.get("BccRecipients")),
         "is_draft": msg.get("IsDraft") != Some(&json!(false)),
         "web_link": js::get_str(msg, &["WebLink"]),
         "answer_text": format!("{answer} It's in {} Outlook Drafts and has not been sent.", target.label),
@@ -200,10 +200,15 @@ fn normalize_oversized_quoted_images(html: &str) -> String {
                 .and_then(|c| c.get(1))
                 .and_then(|m| m.as_str().parse::<f64>().ok())
                 .is_some_and(|w| w > 640.0);
-            let has_small_explicit_width = width_attr.is_some_and(|w| w <= 640) && !wide_in && !wide_css_px;
+            let has_small_explicit_width =
+                width_attr.is_some_and(|w| w <= 640) && !wide_in && !wide_css_px;
             let has_responsive_max_width = tag.to_lowercase().contains("max-width:100%")
                 || tag.to_lowercase().contains("max-width: 100%");
-            if !wide_px && !wide_in && !wide_css_px && (has_small_explicit_width || has_responsive_max_width) {
+            if !wide_px
+                && !wide_in
+                && !wide_css_px
+                && (has_small_explicit_width || has_responsive_max_width)
+            {
                 return tag.to_string();
             }
             let stripped = if wide_px {
@@ -248,7 +253,9 @@ fn sanitize_draft_html(html: &str) -> (String, Vec<String>) {
 
     if STYLE_BLOCK_RE.is_match(&out) {
         out = STYLE_BLOCK_RE.replace_all(&out, "").into_owned();
-        warnings.push("Stripped <style> block (unsupported/stripped by Exchange and Apple Mail).".into());
+        warnings.push(
+            "Stripped <style> block (unsupported/stripped by Exchange and Apple Mail).".into(),
+        );
     }
 
     let mut stripped_dark_mode_style = false;
@@ -278,7 +285,10 @@ fn sanitize_draft_html(html: &str) -> (String, Vec<String>) {
     out = normalize_oversized_quoted_images(&out);
 
     if EM_DASH_RE.is_match(&out) {
-        warnings.push("Draft contains an em dash (— / &mdash;); consider using commas, colons, or hyphens.".into());
+        warnings.push(
+            "Draft contains an em dash (— / &mdash;); consider using commas, colons, or hyphens."
+                .into(),
+        );
     }
     if TWELVE_PM_RE.is_match(&out) {
         warnings.push("Draft contains '12:00 PM'; consider writing 'noon' instead.".into());
@@ -304,7 +314,9 @@ fn prepend_to_body(existing: &Value, content: &Value) -> (Value, Vec<String>) {
             .replace("&amp;", "&");
         let mut warnings = Vec::new();
         if EM_DASH_RE.is_match(&plain) {
-            warnings.push("Draft contains an em dash (—); consider using commas, colons, or hyphens.".into());
+            warnings.push(
+                "Draft contains an em dash (—); consider using commas, colons, or hyphens.".into(),
+            );
         }
         return (
             json!({ "ContentType": "Text", "Content": format!("{plain}\n\n{current}") }),
@@ -727,8 +739,10 @@ pub struct ReplyArgs<'a> {
     pub reply_all: Option<&'a Value>,
     pub add_to: Option<&'a Value>,
     pub add_cc: Option<&'a Value>,
+    pub add_bcc: Option<&'a Value>,
     pub remove_to: Option<&'a Value>,
     pub remove_cc: Option<&'a Value>,
+    pub remove_bcc: Option<&'a Value>,
     pub inline_images: Option<&'a Value>,
     pub attachments: Option<&'a Value>,
     pub confirmed: bool,
@@ -775,8 +789,7 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
         return Ok(upstream_error(&target, &created, "reply_draft_failed"));
     }
     let draft = created.body.clone().unwrap_or_else(|| json!({}));
-    let (merged, mut warnings) =
-        prepend_to_body(draft.get("Body").unwrap_or(&json!({})), &content);
+    let (merged, mut warnings) = prepend_to_body(draft.get("Body").unwrap_or(&json!({})), &content);
     // Optional extra/removed recipients and config-driven recipient rewrites;
     // anyone already on the draft is kept once.
     let mut patch = Map::new();
@@ -784,8 +797,10 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
     let rewrites = load_recipient_rewrites(ctx, &target.name);
     let extra_to = parse_recipients(a.add_to);
     let extra_cc = parse_recipients(a.add_cc);
+    let extra_bcc = parse_recipients(a.add_bcc);
     let drop_to = parse_address_set(a.remove_to);
     let drop_cc = parse_address_set(a.remove_cc);
+    let drop_bcc = parse_address_set(a.remove_bcc);
     let existing = |k: &str| {
         draft
             .get(k)
@@ -797,14 +812,20 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
     to.extend(extra_to.clone());
     let mut cc = existing("CcRecipients");
     cc.extend(extra_cc.clone());
+    let mut bcc = existing("BccRecipients");
+    bcc.extend(extra_bcc.clone());
     let (to, to_rewritten) = apply_recipient_rewrites(to, &rewrites, &mut warnings);
     let (cc, cc_rewritten) = apply_recipient_rewrites(cc, &rewrites, &mut warnings);
+    let (bcc, bcc_rewritten) = apply_recipient_rewrites(bcc, &rewrites, &mut warnings);
     if !extra_to.is_empty()
         || !extra_cc.is_empty()
+        || !extra_bcc.is_empty()
         || !drop_to.is_empty()
         || !drop_cc.is_empty()
+        || !drop_bcc.is_empty()
         || to_rewritten
         || cc_rewritten
+        || bcc_rewritten
     {
         let mut seen = HashSet::new();
         let to_filtered: Vec<Value> = to
@@ -821,8 +842,16 @@ pub fn outlook_draft_reply(ctx: &Ctx, a: ReplyArgs) -> Result<Value> {
                 !key.is_empty() && !drop_cc.contains(&key) && seen.insert(key)
             })
             .collect();
+        let bcc_filtered: Vec<Value> = bcc
+            .into_iter()
+            .filter(|r| {
+                let key = js::get_str(r, &["EmailAddress", "Address"]).to_lowercase();
+                !key.is_empty() && !drop_bcc.contains(&key) && seen.insert(key)
+            })
+            .collect();
         patch.insert("ToRecipients".into(), Value::Array(to_filtered));
         patch.insert("CcRecipients".into(), Value::Array(cc_filtered));
+        patch.insert("BccRecipients".into(), Value::Array(bcc_filtered));
     }
     let draft_id = js::str_or_empty(draft.get("Id"));
     let draft_id = if draft_id.is_empty() {
@@ -894,6 +923,7 @@ pub struct NewArgs<'a> {
     pub account: Option<&'a Value>,
     pub to: Option<&'a Value>,
     pub cc: Option<&'a Value>,
+    pub bcc: Option<&'a Value>,
     pub subject: Option<&'a Value>,
     pub body: Option<&'a Value>,
     pub body_html: Option<&'a Value>,
@@ -921,12 +951,17 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
     let rewrites = load_recipient_rewrites(ctx, &target.name);
     let (to, _) = apply_recipient_rewrites(to, &rewrites, &mut warnings);
     let (cc_raw, _) = apply_recipient_rewrites(parse_recipients(a.cc), &rewrites, &mut warnings);
+    let (bcc_raw, _) = apply_recipient_rewrites(parse_recipients(a.bcc), &rewrites, &mut warnings);
     let mut seen: HashSet<String> = HashSet::new();
     let to: Vec<Value> = to
         .into_iter()
         .filter(|r| seen.insert(js::get_str(r, &["EmailAddress", "Address"]).to_lowercase()))
         .collect();
     let cc: Vec<Value> = cc_raw
+        .into_iter()
+        .filter(|r| seen.insert(js::get_str(r, &["EmailAddress", "Address"]).to_lowercase()))
+        .collect();
+    let bcc: Vec<Value> = bcc_raw
         .into_iter()
         .filter(|r| seen.insert(js::get_str(r, &["EmailAddress", "Address"]).to_lowercase()))
         .collect();
@@ -961,6 +996,7 @@ pub fn outlook_draft_new(ctx: &Ctx, a: NewArgs) -> Result<Value> {
             "Body": content,
             "ToRecipients": to,
             "CcRecipients": cc,
+            "BccRecipients": bcc,
         })),
     )?;
     if !created.ok {
@@ -1158,9 +1194,15 @@ mod tests {
         let mut warnings = Vec::new();
         let (updated, changed) = apply_recipient_rewrites(list, &rewrites, &mut warnings);
         assert!(changed);
-        assert_eq!(updated[0]["EmailAddress"]["Address"], json!("neill@new.example"));
+        assert_eq!(
+            updated[0]["EmailAddress"]["Address"],
+            json!("neill@new.example")
+        );
         assert_eq!(updated[0]["EmailAddress"]["Name"], json!("Neill"));
-        assert_eq!(updated[1]["EmailAddress"]["Address"], json!("keep@new.example"));
+        assert_eq!(
+            updated[1]["EmailAddress"]["Address"],
+            json!("keep@new.example")
+        );
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("neill@new.example"));
     }

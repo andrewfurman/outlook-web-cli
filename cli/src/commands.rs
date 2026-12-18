@@ -157,8 +157,10 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
             let reply_all = n(&["reply_all", "replyAll"]);
             let add_to = o(&["add_to", "addTo"]);
             let add_cc = o(&["add_cc", "addCc"]);
+            let add_bcc = o(&["add_bcc", "addBcc"]);
             let remove_to = o(&["remove_to", "removeTo"]);
             let remove_cc = o(&["remove_cc", "removeCc"]);
+            let remove_bcc = o(&["remove_bcc", "removeBcc"]);
             drafts::outlook_draft_reply(
                 ctx,
                 ReplyArgs {
@@ -169,8 +171,10 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
                     reply_all: reply_all.as_ref(),
                     add_to: add_to.as_ref(),
                     add_cc: add_cc.as_ref(),
+                    add_bcc: add_bcc.as_ref(),
                     remove_to: remove_to.as_ref(),
                     remove_cc: remove_cc.as_ref(),
+                    remove_bcc: remove_bcc.as_ref(),
                     inline_images: images.as_ref(),
                     attachments: files.as_ref(),
                     confirmed,
@@ -178,13 +182,14 @@ pub fn run(ctx: &Ctx, name: &str, body: &Body, confirmed: bool) -> Result<Value>
             )
         }
         "draft-new" => {
-            let (to, cc, subject) = (g("to"), g("cc"), g("subject"));
+            let (to, cc, bcc, subject) = (g("to"), g("cc"), g("bcc"), g("subject"));
             drafts::outlook_draft_new(
                 ctx,
                 NewArgs {
                     account: account.as_ref(),
                     to: to.as_ref(),
                     cc: cc.as_ref(),
+                    bcc: bcc.as_ref(),
                     subject: subject.as_ref(),
                     body: text.as_ref(),
                     body_html: html.as_ref(),
